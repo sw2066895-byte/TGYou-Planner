@@ -1,0 +1,46 @@
+name: iPhone Planner
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/iphone.yml'
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'prepare.py'
+      - 'build.sh'
+permissions:
+  contents: read
+concurrency:
+  group: planner-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  iphone:
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: hitmannnnnnnn/TGYou
+          ref: cd3536196018beee73d81664e9e93f409944403c
+          path: upstream
+          persist-credentials: false
+      - name: 检查日程算法
+        run: |
+          swiftc Sources/PlannerCore.swift Tests/main.swift -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check"
+      - name: 构建并验证无扩展真机包
+        run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Planner-iPhone-unsigned
+          path: |
+            out/Planner.ipa
+            out/Planner.sha256
+            LICENSE
+          if-no-files-found: error
+          retention-days: 7

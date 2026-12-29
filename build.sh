@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+test "$(git -C upstream rev-parse HEAD)" = cd3536196018beee73d81664e9e93f409944403c
+python3 prepare.py upstream
+mkdir -p out/Payload
+cd upstream
+xcodebuild -version
+bash scripts/fetch-python.sh
+bash scripts/fetch-alipay.sh
+command -v xcodegen >/dev/null || brew install xcodegen
+xcodegen generate
+xcodebuild archive -quiet -project TGYou.xcodeproj -scheme TGYou \
+  -configuration Release -destination "generic/platform=iOS" \
+  -archivePath "$PWD/build/Planner.xcarchive" \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS=""
+cd ../out
+cp -R ../upstream/build/Planner.xcarchive/Products/Applications/TGYou.app Payload/
+app=Payload/TGYou.app
+lib=$app/pyhome/lib/python3.12
+rm -rf "$lib/lib-dynload-sim" "$app/_CodeSignature"
+test ! -d "$app/PlugIns"
+test -f "$app/NOTICE.txt"
+test -x "$app/TGYou"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = org.campusplanner.timeline.ios
+lipo -verify_arch arm64 "$app/TGYou"
+cmp "$app/python/urp_bridge.py" ../upstream/App/Resources/python/urp_bridge.py
+test "$(find "$lib/lib-dynload" -name '*-iphoneos.so' | wc -l)" -ge 60
+test "$(find "$lib" -name '*-iphonesimulator.so' | wc -l)" -eq 0
+test ! -e "$app/PowerClient.txt"
+zip -qry Planner.ipa Payload
+unzip -tq Planner.ipa
+shasum -a 256 Planner.ipa | tee Planner.sha256
