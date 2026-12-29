@@ -25,7 +25,12 @@ cp -R ../upstream/build/Planner.xcarchive/Products/Applications/TGYou.app Payloa
 app=Payload/TGYou.app
 lib=$app/pyhome/lib/python3.12
 rm -rf "$lib/lib-dynload-sim" "$app/_CodeSignature"
-test ! -d "$app/PlugIns"
+widget="$app/PlugIns/TGYouWidget.appex"
+test -x "$widget/TGYouWidget"
+lipo "$widget/TGYouWidget" -verify_arch arm64
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$widget/Info.plist")" = org.campusplanner.timeline.ios.widget
+/usr/libexec/PlistBuddy -c 'Print :NSCalendarsFullAccessUsageDescription' "$app/Info.plist"
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 248
 test -f "$app/NOTICE.txt"
 test -x "$app/TGYou"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = org.campusplanner.timeline.ios
@@ -38,6 +43,11 @@ test "$(find "$lib/lib-dynload" -name '*-iphoneos.so' | wc -l)" -ge 60
 test "$(find "$lib" -name '*-iphonesimulator.so' | wc -l)" -eq 0
 test ! -e "$app/PowerClient.txt"
 echo "已核对教务依赖、扩展目录和主程序"
+zip -qry Planner-Widgets.ipa Payload
+unzip -tq Planner-Widgets.ipa
+rm -rf "$app/PlugIns"
+/usr/libexec/PlistBuddy -c 'Set :NSSupportsLiveActivities false' "$app/Info.plist"
+test ! -d "$app/PlugIns"
 zip -qry Planner.ipa Payload
 unzip -tq Planner.ipa
-shasum -a 256 Planner.ipa | tee Planner.sha256
+shasum -a 256 Planner.ipa Planner-Widgets.ipa | tee Planner.sha256

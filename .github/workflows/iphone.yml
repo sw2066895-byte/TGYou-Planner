@@ -33,13 +33,14 @@ jobs:
         run: |
           swiftc Sources/PlannerCore.swift Tests/main.swift -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
-      - name: 构建并验证无扩展真机包
+      - name: 构建并验证标准版和扩展版真机包
         run: bash build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Planner-iPhone-unsigned
           path: |
             out/Planner.ipa
+            out/Planner-Widgets.ipa
             out/Planner.sha256
             LICENSE
           if-no-files-found: error

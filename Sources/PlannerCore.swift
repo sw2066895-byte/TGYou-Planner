@@ -14,6 +14,12 @@ struct PlanEntry: Identifiable, Codable, Equatable {
     var end: Int
     var done = false
     var imported = false
+    var owner: String?
+    var alert: Int?
+    var exam: Bool?
+    var deadline: Bool?
+    var actual: Int?
+    var group: String?
     var interval: Range<Int> { start..<end }
     func conflicts(_ b: Self) -> Bool {
         id != b.id && day == b.day && start < b.end && end > b.start
@@ -48,5 +54,160 @@ enum PlanMath {
             .filter { $0.count >= length }
             .map { max($0.lowerBound, min(draft.start, $0.upperBound - length)) }
             .sorted { abs($0 - draft.start) < abs($1 - draft.start) }
+    }
+}
+
+enum PlanDates {
+    static var cal: Calendar { Calendar(identifier:.gregorian) }
+    static func key(_ date: Date) -> String {
+        let p = cal.dateComponents([.year,.month,.day], from:date)
+        return String(format:"%04d-%02d-%02d",p.year ?? 0,p.month ?? 0,p.day ?? 0)
+    }
+    static func day(_ s: String) -> Date? {
+        let d = s.split(separator:"-").compactMap { Int($0) }
+        guard d.count == 3, let date = cal.date(from:DateComponents(year:d[0],month:d[1],day:d[2])),
+              key(date) == s else { return nil }
+        return date
+    }
+    static func minute(_ d: Date) -> Int { cal.component(.hour,from:d)*60+cal.component(.minute,from:d) }
+    static func instant(_ e:PlanEntry) -> Date? {
+        guard let d = day(e.day) else { return nil }
+        return cal.date(byAdding:.minute,value:e.start,to:d)
+    }
+    static func shift(_ d:Date,_ n:Int) -> Date { cal.date(byAdding:.day,value:n,to:d) ?? d }
+    static func plus(_ d:Date,_ m:Int) -> Date { cal.date(byAdding:.minute,value:m,to:cal.startOfDay(for:d)) ?? d }
+    static func beginning(_ d:Date,now:Date = Date()) -> Int {
+        if cal.isDate(d,inSameDayAs:now) { return max(420,minute(now)) }
+        return d < now ? 1380 : 420
+    }
+}
+
+struct PlanRules {
+    var lunch: Bool
+    var buffer: Int
+    var meals: Bool
+    var workLimit: Int
+    func protected(_ entries:[PlanEntry],day:String) -> [PlanEntry] {
+        var result = entries.map { e in
+            var item = e
+            if e.kind == .work || e.kind == .course {
+                item.start = max(0,e.start-buffer)
+                item.end = min(1440,e.end+buffer)
+            }
+            return item
+        }
+        if lunch { result.append(PlanEntry(day:day,title:"午休",kind:.life,start:780,end:810)) }
+        if meals {
+            result += [720,1080].map { PlanEntry(day:day,title:"用餐",kind:.life,start:$0,end:$0+30) }
+        }
+        return result
+    }
+    func slots(_ entries:[PlanEntry],on date:Date,now:Date = Date()) -> [Range<Int>] {
+        PlanMath.gaps(protected(entries,day:PlanDates.key(date)),from:PlanDates.beginning(date,now:now))
+    }
+}
+
+struct PlanNotice {
+    var date:Date?
+    var times:[Int] = []
+    var place = ""
+    var due = false
+    var exam = false
+    var title = ""
+    static func matches(_ pattern:String,_ text:String) -> [[String]] {
+        guard let regex = try? NSRegularExpression(pattern:pattern) else { return [] }
+        let s = text as NSString
+        return regex.matches(in:text,range:NSRange(location:0,length:s.length)).map { m in
+            (0..<m.numberOfRanges).map { i in m.range(at:i).location == NSNotFound ? "" : s.substring(with:m.range(at:i)) }
+        }
+    }
+    init(_ input:String,now:Date = Date()) {
+        let text = String(input.prefix(5000)).replacingOccurrences(of:"：",with:":")
+        let cal = PlanDates.cal
+        let year = cal.component(.year,from:now)
+        if let g = Self.matches(#"(?:(20\d\d)[年./-])?(\d{1,2})[月./-](\d{1,2})(?:日|号)?(?![\d:])"#,text).first,
+           let m = Int(g[2]),let d = Int(g[3]) {
+            var y = Int(g[1]) ?? year
+            if g[1].isEmpty && m < cal.component(.month,from:now)-5 { y += 1 }
+            date = PlanDates.day(String(format:"%04d-%02d-%02d",y,m,d))
+        } else if text.contains("后天") { date = PlanDates.shift(now,2) }
+        else if text.contains("明天") || text.contains("明晚") || text.contains("明早") || text.contains("明日") { date = PlanDates.shift(now,1) }
+        else if text.contains("今天") || text.contains("今日") || text.contains("今晚") { date = now }
+        else if let g = Self.matches(#"(下|本|这)?(?:周|星期)([一二三四五六日天])"#,text).first,
+                let n = Array("一二三四五六日天").firstIndex(where:{String($0)==g[2]}) {
+            let delta = min(n,6) - (cal.component(.weekday,from:now)+5)%7
+            date = PlanDates.shift(now,delta + ((g[1]=="下" || (g[1].isEmpty && delta<0)) ? 7 : 0))
+        }
+        var pm = false
+        for g in Self.matches(#"(下午|晚上|今晚|明晚|中午|上午|早上|明早)?\s*(?<!\d)([01]?\d|2[0-3])\s*(?::([0-5]\d)|[点时](半|[0-5]?\d分?)?)"#,text) {
+            if !g[1].isEmpty { pm = ["下午","晚上","今晚","明晚","中午"].contains(g[1]) }
+            var h = Int(g[2]) ?? 0
+            if pm && (1...11).contains(h) { h += 12 }
+            let minute = Int(g[3]) ?? (g[4]=="半" ? 30 : (Int(g[4].replacingOccurrences(of:"分",with:"")) ?? 0))
+            times.append(h*60+minute)
+        }
+        place = Self.matches(#"(?:地点|位置|教室)\s*:?\s*([^\n，。；, ]{2,28})"#,text).first?[1]
+            ?? Self.matches(#"(?:[一二三四五]公教)?\d?[A-Za-z]\d{3,4}"#,text).first?[0] ?? ""
+        due = ["截止","截至","之前","前提交","前完成","前上交","前报送","前交"].contains { text.contains($0) }
+        exam = text.contains("考试") || text.contains("期末考")
+        let lines = text.components(separatedBy:.newlines).map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{!$0.isEmpty}
+        let line = lines.first { s in ["会议","例会","通知","考试","培训","提交","讲座","上交","报送","收集"].contains { s.contains($0) } } ?? lines.first ?? ""
+        title = String(line.replacingOccurrences(of:"@全体成员",with:"").prefix(36))
+    }
+}
+
+enum PlanTools {
+    static func common(_ a:[Range<Int>],_ b:[Range<Int>]) -> [Range<Int>] {
+        var pairs:[Range<Int>] = []
+        for x in a {
+            for y in b {
+                let l = max(x.lowerBound,y.lowerBound), r = min(x.upperBound,y.upperBound)
+                if r>l { pairs.append(l..<r) }
+            }
+        }
+        return pairs.sorted { $0.lowerBound < $1.lowerBound }
+    }
+    static func text(_ r:Range<Int>) -> String { PlanMath.clock(r.lowerBound)+"–"+PlanMath.clock(r.upperBound) }
+    static func parseSlots(_ s:String) -> [Range<Int>] {
+        var slots:[Range<Int>] = []
+        for p in PlanNotice.matches(#"(?<!\d)([0-2]?\d):([0-5]\d)\s*[-–—~至]\s*([0-2]?\d):([0-5]\d)(?!\d)"#,s) {
+            let a=(Int(p[1]) ?? 0)*60+(Int(p[2]) ?? 0), b=(Int(p[3]) ?? 0)*60+(Int(p[4]) ?? 0)
+            if a<b && b<=1440 { slots.append(a..<b) }
+        }
+        return slots
+    }
+    // 每个日期只取一个学习块，优先分散到考前几天。工作节点优先靠近截止时间。
+    static func split(_ target:PlanEntry,count:Int,length:Int,rules:PlanRules,now:Date = Date(),
+                      entries:(Date)->[PlanEntry]) -> [PlanEntry] {
+        guard let end = PlanDates.day(target.day), count>0, length>0 else {return []}
+        var slots:[(String,Int)] = []
+        let days = min(60,PlanDates.cal.dateComponents([.day],from:PlanDates.cal.startOfDay(for:now),to:end).day ?? -1)
+        guard days>=0 else{return []}
+        let studying = target.exam == true
+        for offset in 0...days {
+            let d = PlanDates.shift(end,-offset)
+            let list = entries(d)
+            let limit = offset == 0 ? target.start - (studying ? 60 : 15) : 1320
+            let work = list.filter{$0.kind == .work}.reduce(0){$0+$1.interval.count}
+            let allowance = rules.workLimit > 0 ? (rules.workLimit-work)/length : count
+            let spaces = rules.slots(list,on:d,now:now).reversed()
+            var taken = 0
+            for space in spaces {
+                var cursor = min(space.upperBound,limit)/5*5
+                while cursor-length >= max(space.lowerBound,480) && slots.count < count && taken < (studying ? 1 : allowance) {
+                    slots.append((PlanDates.key(d),cursor-length))
+                    taken += 1
+                    cursor -= length + 30
+                }
+            }
+            if slots.count == count {break}
+        }
+        let names = studying ? ["梳理考点","专项练习","限时模拟","错题复盘","考前回顾"] : ["发布通知","跟进进度","核对汇总","提交确认"]
+        return slots.reversed().enumerated().map { i, pair in
+            let index = min(names.count-1,i*names.count/max(1,slots.count))
+            let name = studying ? (i == slots.count-1 ? "考前回顾" : names[index]) : names[max(0,names.count-slots.count+i)]
+            return PlanEntry(day:pair.0,title:name+" · "+target.title,detail:target.detail,kind:studying ? .study : .work,
+                start:pair.1,end:pair.1+length,owner:target.owner,alert:target.alert,group:target.id)
+        }
     }
 }

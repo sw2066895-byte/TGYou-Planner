@@ -48,9 +48,9 @@ def _build_opener(follow_redirects, cookiejar, unverified):''')
         }""","")
     home = "App/Sources/Features/Home/HomeView.swift"
     change(home,"                    powerCard\n","")
-    change(home,"case 0: FreeClassroomView()", 'case 0: Text("本版本缺少获授权的教室目录，暂不提供查询。")')
+    change(home,"case 0: FreeClassroomView()", 'case 0: Text("请到「时间轴」选择日期，点「找自习室」按空闲节次查询。")')
     change(home,"case Self.powerDestination: PowerView()", 'case Self.powerDestination: Text("本版本未配置电费服务。")')
-    change(home,'("空闲教室",','("教室未接入",')
+    change(home,'("空闲教室",','("自习室指引",')
     change("App/Sources/RootView.swift","    @State private var opening = true",'''    @State private var opening = true
     @State private var enteringCampus = false''')
     change("App/Sources/RootView.swift","                if !model.welcome.completed {",'''                if !model.isLoggedIn && !enteringCampus {
@@ -66,7 +66,45 @@ def _build_opener(follow_redirects, cookiejar, unverified):''')
         }
         .task''')
     change("project.yml","PRODUCT_BUNDLE_IDENTIFIER: com.hitman.tgyou\n","PRODUCT_BUNDLE_IDENTIFIER: org.campusplanner.timeline.ios\n")
-    change("project.yml","      - target: TGYouWidget\n        embed: true\n","")
+    change("project.yml","PRODUCT_BUNDLE_IDENTIFIER: com.hitman.tgyou.widget","PRODUCT_BUNDLE_IDENTIFIER: org.campusplanner.timeline.ios.widget")
+    change("project.yml","        CODE_SIGN_ENTITLEMENTS: Widget/Resources/TGYouWidget.entitlements\n","")
+    project = root / "project.yml"
+    project.write_text(project.read_text().replace('"2.1.102"', '"2.2.0"').replace('"247"', '"248"'))
+    change(bridge,'        catalog_buildings, _ = _classroom_catalog()','        catalog_buildings = []  # 只展示教务实际返回的可用楼栋')
+    change("App/Sources/Features/Reminders/ClassReminderScheduler.swift","planned.prefix(60)","planned.prefix(36)")
+    change("App/Sources/Features/AppModel.swift", """        let snapshot = WidgetSnapshotBuilder.weekAhead(schedule: schedule, settings: settings, adjustments: adjustments)
+        CourseActivityController.sync(snapshot, enabled: isLoggedIn && settings.courseLiveActivity)
+        WidgetSnapshotStore.save(snapshot)
+        WidgetCenter.shared.reloadAllTimelines()""","        PlanSignals.refresh(self)")
+    change("Widget/Info.plist","<string>TGYou</string>","<string>时序</string>")
+    change("App/Sources/Data/CourseActivityController.swift",'title: "即将上课", body: "还有 15 分钟上课"','title: "日程即将开始", body: "还有 15 分钟"')
+    change("Widget/Sources/CourseLiveWidget.swift",'"即将上课" : "上课中"','"即将开始" : "进行中"')
+    widget = "Widget/Sources/TGYouWidget.swift"
+    change(widget,".supportedFamilies([.systemSmall, .systemMedium])",".supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])")
+    change(widget,"            ScheduleWidgetView(entry: entry)", "            PlanSmallLock(entry: entry)")
+    change(widget,"查看今日课程安排与教学周次","查看今天的课程和个人安排")
+    with (root / widget).open("a",encoding="utf-8") as f:
+        f.write("""
+struct PlanSmallLock: View {
+    @Environment(\\.widgetFamily) private var family
+    let entry:ScheduleEntry
+    var body: some View {
+        if family == .accessoryRectangular {
+            VStack(alignment:.leading) {
+                if let item = entry.snapshot.courses.first {
+                    Text(item.timeText+" – "+item.endTimeText).font(.caption.monospacedDigit())
+                    Text(item.name).font(.headline).lineLimit(1).privacySensitive()
+                    Text(item.place).font(.caption).lineLimit(1).privacySensitive()
+                } else {
+                    Text(entry.sharedContainerAvailable ? "时序 · 暂无安排" : "时序 · 需要共享权限")
+                }
+            }.containerBackground(.clear,for:.widget)
+        } else {
+            ScheduleWidgetView(entry:entry)
+        }
+    }
+}
+""")
     change("project.yml","        CODE_SIGN_ENTITLEMENTS: App/Resources/TGYou.entitlements\n","")
     change("project.yml","      - path: App/Resources/PowerClient.txt\n        optional: true", "      - path: App/Resources/NOTICE.txt")
     change("Shared/JsonFileStore.swift",'static let appGroupID = "group.com.hitman.tgyou"','static let appGroupID = "group.org.campusplanner.timeline.ios"')
@@ -74,7 +112,9 @@ def _build_opener(follow_redirects, cookiejar, unverified):''')
     d = plistlib.loads(info.read_bytes())
     d["CFBundleDisplayName"] = "时序"
     d.pop("CFBundleURLTypes",None)
-    d["NSSupportsLiveActivities"] = False
+    d["NSSupportsLiveActivities"] = True
+    d["NSCalendarsFullAccessUsageDescription"] = "读取选中日历的忙碌时段，计算空档和冲突。开启同步后，将安排写入专用日历并读回修改。"
+    d["NSCalendarsWriteOnlyAccessUsageDescription"] = "按照你的选择将日程添加到 Apple 日历。"
     info.write_bytes(plistlib.dumps(d))
     here = Path(__file__).resolve().parent
     shutil.copytree(here / "Sources", root / "App/Sources/Features/Planner")

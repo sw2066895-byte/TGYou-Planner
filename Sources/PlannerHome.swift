@@ -1,3 +1,5 @@
+import Combine
+import EventKit
 import SwiftUI
 
 extension PlanKind {
@@ -24,8 +26,33 @@ struct PlannerHome: View {
     @State private var folding = true
     @State private var choosing = false
     private let cal = Calendar(identifier: .gregorian)
-    private let accent = Color(red: 0.37, green: 0.28, blue: 0.84)
-    private var file: URL { AppPaths.container.appendingPathComponent("personal-timeline-v1.json") }
+    @StateObject private var sync = PlanCalendarSync()
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
+    @State private var feature:PlanFeature?
+    @State private var status = ""
+    @AppStorage("plan.plot") private var plot = false
+    @AppStorage("plan.tint") private var theme = 0
+    @AppStorage("plan.lunch") private var lunch = true
+    @AppStorage("plan.meals") private var meals = false
+    @AppStorage("plan.buffer") private var buffer = 0
+    @AppStorage("plan.limit") private var limit = 0
+    private var ink: Color {
+        if theme == 1 {return Color(red:0.05,green:0.36,blue:0.72)}
+        if theme == 2 {return Color(red:0.02,green:0.43,blue:0.38)}
+        return Color(red:0.37,green:0.28,blue:0.84)
+    }
+    private var accent: Color {
+        guard scheme == .dark else {return ink}
+        if theme == 1 {return Color(red:0.42,green:0.76,blue:1)}
+        if theme == 2 {return Color(red:0.37,green:0.88,blue:0.76)}
+        return Color(red:0.71,green:0.65,blue:1)
+    }
+    private var file:URL { PlanSignals.file }
+    private var rules:PlanRules { PlanRules(lunch:lunch,buffer:buffer,meals:meals,workLimit:limit) }
+    private var context:PlanContext {
+        PlanContext(day:day,saved:saved,rules:rules,entries:{entries($0)},change:{change($0,$1)})
+    }
     private func key(_ d: Date) -> String {
         let p = cal.dateComponents([.year,.month,.day], from:d)
         return String(format:"%04d-%02d-%02d",p.year ?? 0,p.month ?? 0,p.day ?? 0)
@@ -56,31 +83,55 @@ struct PlannerHome: View {
                 }
             }
         }
+        let external = sync.rows(date,local:list)
+        list += external
         return list.sorted { $0.start == $1.start ? $0.end < $1.end : $0.start < $1.start }
     }
     private func load() {
-        guard FileManager.default.fileExists(atPath:file.path) else { return }
-        guard let data = JsonFileStore.read([PlanEntry].self,from:file),
-              data.allSatisfy({ $0.start >= 0 && $0.end <= 1440 && $0.end > $0.start }) else {
-            blocked = true
-            problem = "本机日程读取失败。为保护原记录，已暂停写入。"
-            return
+        sync.reload()
+        if FileManager.default.fileExists(atPath:file.path) {
+            guard let data = JsonFileStore.read([PlanEntry].self,from:file),
+                  Set(data.map(\.id)).count == data.count,
+                  data.allSatisfy({ $0.start >= 0 && $0.end <= 1440 && $0.end > $0.start }) else {
+                blocked = true
+                problem = "本机日程读取失败。为保护原记录，已暂停写入。"
+                return
+            }
+            let merged = sync.pull(data)
+            if merged == data || JsonFileStore.write(merged,to:file) { saved = merged }
+            else { saved = data; problem = "日历更新未能保存，已保留原有数据。" }
         }
-        saved = data
         blocked = false
+        PlanSignals.refresh(model)
     }
-    private func update(_ entry: PlanEntry, remove: Bool = false) -> Bool {
-        guard !blocked, !entry.imported else { return false }
-        var items = saved.filter { $0.id != entry.id }
-        if !remove { items.append(entry) }
-        guard JsonFileStore.write(items,to:file) else {
+    private func change(_ incoming:[PlanEntry],_ replacing:Set<String>) -> Bool {
+        guard !blocked, incoming.allSatisfy({!$0.imported && $0.start >= 0 && $0.end <= 1440 && $0.end > $0.start}) else { return false }
+        let items = saved.filter { !replacing.contains($0.id) } + incoming
+        guard Set(items.map(\.id)).count == items.count, JsonFileStore.write(items,to:file) else {
             problem = "日程保存失败，请检查本机可用空间。"
             return false
         }
+        let changed = incoming.filter { e in
+            !saved.contains(where:{ $0.id == e.id && $0.day == e.day && $0.start == e.start && $0.end == e.end && $0.title == e.title })
+        }
         saved = items
+        sync.push(changed,removed:replacing.subtracting(Set(incoming.map(\.id))))
+        PlanSignals.refresh(model)
         return true
     }
-
+    private var tools:some View {
+        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:4),spacing:14) {
+            ForEach(PlanFeature.allCases) { f in
+                Button { feature = f } label: {
+                    VStack(spacing:6) {
+                        Image(systemName:f.symbol).font(.title3).frame(width:36,height:32)
+                            .foregroundStyle(f == .calendar && sync.readable ? .green : accent)
+                        Text(f.rawValue).font(.caption).lineLimit(1).minimumScaleFactor(0.75).foregroundStyle(.primary)
+                    }.frame(maxWidth:.infinity)
+                }.buttonStyle(.plain)
+            }
+        }.padding(.vertical,12).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:18))
+    }
     private func begin(_ gaps: [Range<Int>]) {
         let candidate = gaps.first(where:{ $0.count >= 30 }) ?? gaps.first
         let start = candidate?.lowerBound ?? 540
@@ -102,6 +153,11 @@ struct PlannerHome: View {
                     VStack(alignment:.leading,spacing:18) {
                         calendarStrip
                         availability(rows,free)
+                        tools
+                        if !status.isEmpty {Text(status).font(.footnote).foregroundStyle(.orange)}
+                        if sync.active && !sync.message.isEmpty {
+                            Button(sync.message) {feature = .calendar}.font(.footnote)
+                        }
                         if let login = onLogin {
                             Button("本机模式 · 连接教务课表", action:login).font(.subheadline)
                         } else if model.schedule == nil {
@@ -112,30 +168,38 @@ struct PlannerHome: View {
                         HStack {
                             Text("当日安排").font(.title3.bold())
                             Spacer()
-                            Button { begin(free) } label: { Label("添加",systemImage:"plus") }
+                            Button { plot.toggle() } label: { Image(systemName:plot ? "list.bullet":"calendar.day.timeline.left") }
+                                .accessibilityLabel(plot ? "切换到列表" : "切换到时间图")
+                            Button { begin(rules.slots(rows,on:day)) } label: { Label("添加",systemImage:"plus") }
                                 .buttonStyle(.borderedProminent).disabled(blocked)
                         }
-                        if rows.isEmpty {
-                            Button { begin(free) } label: {
+                        if !plot && rows.isEmpty {
+                            Button { begin(rules.slots(rows,on:day)) } label: {
                                 Label("添加课程、会议或自习",systemImage:"calendar.badge.plus")
                                     .frame(maxWidth:.infinity,minHeight:70)
                             }.buttonStyle(.bordered).disabled(blocked)
                         }
-                        ForEach(rows) { item in
-                            row(item,conflict:rows.contains(where: { item.conflicts($0) }))
+                        if plot {
+                            PlanPlot(rows:rows,now:cal.isDate(day,inSameDayAs:tick.date) ? PlanDates.minute(tick.date) : nil,
+                                edit:{ if !$0.imported && !blocked {editor = $0} },
+                                add:{ if !blocked {begin([$0..<min($0+60,1439)])} })
+                        } else {
+                            ForEach(rows) { item in
+                                row(item,conflict:rows.contains(where: { item.conflicts($0) }))
+                            }
                         }
                         weekly
-                        Text("手动安排仅保存在这台设备上，切换教务账号仍可见。课程和固定事务请在原页面修改。")
+                        Text("个人安排保存在本机，切换教务账号仍可见。授权同步后，日历账户也会保存对应事件。带锁的安排请到来源处修改。")
                             .font(.caption).foregroundStyle(.secondary)
                     }.padding(18)
                 }
                 .background(Color(uiColor:.systemGroupedBackground))
                 .sheet(item:$editor) { e in
-                    PlanEditor(entry:e,existing:saved.contains(where:{$0.id==e.id}),
-                               others:rows,earliest:lower(tick.date)) { entry, remove in
-                        update(entry,remove:remove)
-                    }
+                    PlanEditor(entry:e,context:context)
                 }
+            }
+            .sheet(item:$feature,onDismiss:{load()}) { f in
+                PlanHub(route:f,context:context,sync:sync)
             }
             .navigationTitle("时间轴").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -155,6 +219,15 @@ struct PlannerHome: View {
                 Button("知道了") { problem = "" }
             } message: { Text(problem) }
             .onAppear { load() }
+            .onChange(of:phase) { _,next in if next == .active {load()} }
+            .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged)
+                .debounce(for:.milliseconds(500),scheduler:RunLoop.main)) { _ in
+                    if sync.active {load()}
+                }
+            .task(id:saved) {
+                let result = await PlanSignals.notify(saved)
+                if !Task.isCancelled {status = result}
+            }
         }.tint(accent)
     }
 
@@ -178,7 +251,7 @@ struct PlannerHome: View {
                         }
                         .frame(maxWidth:.infinity).padding(.vertical,9)
                         .foregroundStyle(selected ? Color.white : Color.primary)
-                        .background(selected ? accent : Color.clear,in: RoundedRectangle(cornerRadius:14))
+                        .background(selected ? ink : Color.clear,in: RoundedRectangle(cornerRadius:14))
                     }.buttonStyle(.plain)
                 }
             }
@@ -217,7 +290,7 @@ struct PlannerHome: View {
                 }.disabled(blocked)
             } else { Text("当日可安排时段已结束或排满").font(.subheadline) }
         }.padding(20).foregroundStyle(.white)
-         .background(LinearGradient(colors:[Color(red:0.15,green:0.13,blue:0.34),accent],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:23))
+         .background(LinearGradient(colors:[Color(red:0.15,green:0.13,blue:0.34),ink],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:23))
     }
     private func row(_ e:PlanEntry,conflict:Bool) -> some View {
         HStack(alignment:.top,spacing:12) {
@@ -230,6 +303,7 @@ struct PlannerHome: View {
                 VStack(alignment:.leading,spacing:5) {
                     Text(e.kind.rawValue).font(.caption.bold()).foregroundStyle(e.kind.color)
                     Text(e.title).font(.headline).strikethrough(e.done)
+                    if let owner = e.owner,!owner.isEmpty { Label(owner,systemImage:"person").font(.caption) }
                     if !e.detail.isEmpty { Text(e.detail).font(.footnote).foregroundStyle(.secondary) }
                     if conflict { Label("时间冲突",systemImage:"exclamationmark.triangle").font(.caption.bold()).foregroundStyle(.red) }
                 }
@@ -239,7 +313,8 @@ struct PlannerHome: View {
                     Button {
                         var changed = e
                         changed.done.toggle()
-                        _ = update(changed)
+                        if !changed.done {changed.actual = nil}
+                        _ = change([changed],[e.id])
                     } label: {
                         Image(systemName:e.done ? "checkmark.circle.fill" : "circle").font(.title2).frame(width:40,height:44)
                     }.accessibilityLabel(e.done ? "恢复待办" : "标记完成").disabled(blocked)
@@ -252,15 +327,18 @@ struct PlannerHome: View {
         let all = week.flatMap { entries($0) }
         return DisclosureGroup("本周计划时长",isExpanded:$folding) {
             ForEach(PlanKind.allCases,id:\.self) { kind in
-                let minutes = all.filter { $0.kind == kind }.reduce(0) { $0 + $1.interval.count }
+                let group = all.filter { $0.kind == kind }
+                let actual = group.compactMap(\.actual)
+                let minutes = group.reduce(0) { $0 + $1.interval.count }
                 HStack {
                     Circle().fill(kind.color).frame(width:9,height:9)
                     Text(kind.rawValue)
                     Spacer()
+                    if !actual.isEmpty {Text("实际 "+PlanMath.duration(actual.reduce(0,+))).font(.caption).foregroundStyle(.secondary)}
                     Text(PlanMath.duration(minutes)).monospacedDigit()
                 }.font(.subheadline).padding(.top,8)
             }
-            Text("按条目累计，重叠安排分别计入。上方空档已去重。")
+            Text("按条目累计计划，实际仅计已填写的投入。Apple 日历的外部事件计入生活。空档已去重。")
                 .font(.caption).foregroundStyle(.secondary).padding(.top,8)
         }.padding(16).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:18))
     }
