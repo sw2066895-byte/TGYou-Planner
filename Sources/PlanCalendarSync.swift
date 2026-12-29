@@ -150,12 +150,13 @@ final class PlanCalendarSync: ObservableObject {
         for i in result.indices where links[result[i].id] != nil {
             if unsent.contains(result[i].id) {missing += 1; continue}
             guard let e = locate(result[i].id), !e.isAllDay, let a = e.startDate, let b = e.endDate,
-                  PlanDates.cal.isDate(a,inSameDayAs:b),PlanDates.minute(b)>PlanDates.minute(a) else {
+                  (PlanDates.cal.isDate(a,inSameDayAs:b) && PlanDates.minute(b)>PlanDates.minute(a)) ||
+                    b == PlanDates.plus(PlanDates.shift(a,1),0) else {
                 missing += 1; continue
             }
             result[i].day = PlanDates.key(a)
             result[i].start = PlanDates.minute(a)
-            result[i].end = PlanDates.minute(b)
+            result[i].end = PlanDates.minute(b) == 0 ? 1440 : PlanDates.minute(b)
             if let title = e.title,!title.isEmpty { result[i].title = title }
         }
         if missing>0 { message = "\(missing) 条未同步、跨日或关联变化，本机保留原记录。" }

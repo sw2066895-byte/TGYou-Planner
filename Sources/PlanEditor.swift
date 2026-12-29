@@ -21,6 +21,10 @@ struct PlanEditor: View {
     @State private var length = 45
     @AppStorage("plan.cal.write") private var autoSync = false
     @State private var calendarExport = false
+    @State private var extra = 0
+    @State private var cadence = 1
+    private var repeatRows:[PlanEntry] { existing ? [] : CampusClock.copies(entry,extra:extra,stride:cadence) }
+    private var academic:Bool {entry.exam == true || entry.homework == true}
     private var date: Date { PlanDates.day(entry.day) ?? context.day }
     private var others: [PlanEntry] { context.entries(date).filter { $0.id != entry.id } }
     private var existing: Bool { context.saved.contains { $0.id == entry.id } }
@@ -30,8 +34,8 @@ struct PlanEditor: View {
     }
     private var clashes: [PlanEntry] { others.filter { entry.conflicts($0) } }
     private var suggestions: [PlanEntry] {
-        guard plan && valid && children.isEmpty && (entry.exam == true || entry.deadline == true) else { return [] }
-        return PlanTools.split(entry,count:entry.exam == true ? count : 4,length:entry.exam == true ? length : 15,
+        guard plan && valid && children.isEmpty && (academic || entry.deadline == true) else { return [] }
+        return PlanTools.split(entry,count:academic ? count : 4,length:academic ? length : 15,
                                rules:context.rules,entries:{ d in context.entries(d).filter { $0.id != entry.id } })
     }
     private func time(_ path: WritableKeyPath<PlanEntry,Int>) -> Binding<Date> {
@@ -41,16 +45,36 @@ struct PlanEditor: View {
     private func save(_ remove:Bool,includingChildren:Bool = false) {
         var draft = entry
         draft.title = draft.title.trimmingCharacters(in:.whitespacesAndNewlines)
+        if draft.homework == true { draft.end = draft.start + 1 }
         if !draft.done { draft.actual = nil }
         let ids = includingChildren ? Set(children.map(\.id)+[draft.id]) : Set([draft.id])
-        if context.change(remove ? [] : [draft]+suggestions,ids) { dismiss() } else { error = true }
+        let batch = repeatRows.map { x -> PlanEntry in
+            var copy = x
+            copy.title = draft.title
+            return copy
+        }
+        if context.change(remove ? [] : [draft]+suggestions+batch,ids) { dismiss() } else { error = true }
     }
     var body: some View {
         NavigationStack {
             Form {
                 basics
                 warnings
-                if entry.exam == true || entry.deadline == true { breakdown }
+                if !existing && entry.kind == .course && entry.exam != true {
+                    Section("重复课程") {
+                        Picker("频率",selection:$cadence) {Text("每周").tag(1);Text("隔周").tag(2)}.pickerStyle(.segmented)
+                        Stepper("共 \(extra+1) 次",value:$extra,in:0...24)
+                        if let last = repeatRows.last {
+                            Text("到 \(last.day) 为止。各次独立保存，修改时仅改当前一次。").font(.caption)
+                            ForEach(repeatRows) { item in
+                                if let d = PlanDates.day(item.day),context.entries(d).contains(where:{item.conflicts($0)}) {
+                                    Text(item.day+" 有冲突，保存将保留两条安排").font(.caption).foregroundStyle(.orange)
+                                }
+                            }
+                        }
+                    }
+                }
+                if academic || entry.deadline == true { breakdown }
                 Section("提醒与日历") {
                     Picker("提前提醒",selection:Binding(get:{entry.alert ?? -1},set:{entry.alert = $0 < 0 ? nil : $0})) {
                         ForEach([-1,0,5,15,30,60,1440],id:\.self) { n in
@@ -97,7 +121,10 @@ struct PlanEditor: View {
             }
             .onChange(of:entry.kind) { _,k in
                 if k != .work { entry.deadline = nil }
-                if k != .course { entry.exam = nil }
+                if k != .course { entry.exam = nil; extra = 0 }
+                if k != .study { entry.homework = nil }
+                if k != .life { entry.pickup = nil }
+                plan = false
             }
             if entry.kind == .work {
                 TextField("负责人或班级（仅本机记录）",text:Binding(get:{entry.owner ?? ""},set:{entry.owner = $0}))
@@ -106,13 +133,21 @@ struct PlanEditor: View {
             if entry.kind == .course {
                 Toggle("考试倒计时",isOn:Binding(get:{entry.exam == true},set:{entry.exam = $0}))
             }
+            if entry.kind == .study {
+                Toggle("作业倒计时",isOn:Binding(get:{entry.homework == true},set:{entry.homework = $0; if $0 {entry.end = entry.start+1}}))
+            }
             TextField("地点或备注",text:$entry.detail,axis:.vertical)
             DatePicker("日期",selection:Binding(get:{date},set:{entry.day = PlanDates.key($0)}),displayedComponents:.date)
-            DatePicker(entry.deadline == true ? "截止时刻" : "开始",selection:time(\.start),displayedComponents:.hourAndMinute)
+            DatePicker(entry.isDue ? "截止时刻" : "开始",selection:time(\.start),displayedComponents:.hourAndMinute)
                 .onChange(of:entry.start) { old,m in
-                    if entry.deadline == true || entry.end <= m { entry.end = min(1439,m+max(1,entry.end-old)) }
+                    if entry.homework == true {entry.end = m + 1}
+                    else if entry.isDue || entry.end <= m { entry.end = min(1440,m+max(1,entry.end-old)) }
                 }
-            DatePicker(entry.deadline == true ? "收尾结束" : "结束",selection:time(\.end),displayedComponents:.hourAndMinute)
+            if entry.homework == true {
+                Text("截止时刻在时间轴占 1 分钟。可在下方提前安排作业时间。").font(.caption)
+            } else {
+                DatePicker(entry.isDue ? "收尾结束" : "结束",selection:time(\.end),displayedComponents:.hourAndMinute)
+            }
             if entry.end <= entry.start { Text("结束时间须晚于开始时间，跨天请拆开记录。").foregroundStyle(.red) }
             else { Text(PlanMath.duration(entry.end-entry.start)).foregroundStyle(.secondary) }
         }
@@ -143,16 +178,16 @@ struct PlanEditor: View {
         }
     }
     private var breakdown: some View {
-        Section(entry.exam == true ? "考前规划" : "学生工作") {
+        Section(academic ? "学习规划" : "学生工作") {
             if children.isEmpty {
-                Toggle(entry.exam == true ? "自动安排复习" : "拆成通知、跟进、汇总、确认",isOn:$plan)
+                Toggle(entry.homework == true ? "提前安排作业时间" : entry.exam == true ? "自动安排复习" : "拆成通知、跟进、汇总、确认",isOn:$plan)
                 if plan {
-                    if entry.exam == true {
-                        Stepper("复习 \(count) 天",value:$count,in:1...5)
+                    if academic {
+                        Stepper("安排 \(count) 天",value:$count,in:1...5)
                         Stepper("每次 \(length) 分钟",value:$length,in:15...120,step:15)
                     }
                     let preview = suggestions
-                    if preview.count < (entry.exam == true ? count : 4) {
+                    if preview.count < (academic ? count : 4) {
                         Text("可用空档不足。只会保存下方列出的安排和主事件。").font(.footnote).foregroundStyle(.orange)
                     }
                     ForEach(preview) { e in

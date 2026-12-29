@@ -155,14 +155,8 @@ struct PlanExamList: View {
                 Button("手动添加考试") {
                     edit(PlanEntry(day:PlanDates.key(context.day),title:"",kind:.course,start:540,end:660,alert:60,exam:true))
                 }
-                ForEach(context.saved.filter{$0.exam == true && !$0.done}.sorted{$0.day<$1.day}) { e in
-                    let days = PlanDates.cal.dateComponents([.day],from:PlanDates.cal.startOfDay(for:Date()),to:PlanDates.day(e.day) ?? Date()).day ?? 0
-                    Button { edit(e) } label: {
-                        VStack(alignment:.leading) {
-                            Text(e.title)
-                            Text(e.day+"  "+PlanMath.clock(e.start)+"  ·  "+(days<0 ? "已过期" : days==0 ? "今天" : "还有 \(days) 天")).font(.caption)
-                        }
-                    }
+                ForEach(CampusClock.sorted(context.saved.filter{$0.exam == true && !$0.done})) { e in
+                    Button { edit(e) } label: {PlanTick(entry:e)}.buttonStyle(.plain)
                 }
             }
             Section("从教务导入") {
@@ -178,7 +172,9 @@ struct PlanExamList: View {
                                 let fallback = item.startAt>0 ? Date(timeIntervalSince1970:Double(item.startAt)/1000) : context.day
                                 let s = n.times.first ?? (item.startAt>0 ? PlanDates.minute(fallback) : 540)
                                 let end = n.times.count>1 && n.times[1]>s ? n.times[1] : min(1439,s+120)
-                                edit(PlanEntry(day:PlanDates.key(n.date ?? fallback),title:item.course,detail:item.place,
+                                let key = PlanDates.key(n.date ?? fallback)
+                                let old = context.saved.first{$0.exam == true && $0.title == item.course && $0.day == key}
+                                edit(old ?? PlanEntry(day:key,title:item.course,detail:item.place,
                                                kind:.course,start:s,end:end,alert:60,exam:true))
                             } label: {
                                 VStack(alignment:.leading) {

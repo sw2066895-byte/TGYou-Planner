@@ -119,9 +119,37 @@ struct PlannerHome: View {
         PlanSignals.refresh(model)
         return true
     }
+    @ViewBuilder private func upcoming(_ now:Date) -> some View {
+        let targets = CampusClock.sorted(saved.filter { e in
+            guard !e.done, e.exam == true || e.homework == true || e.deadline == true, let start = PlanDates.instant(e) else {return false}
+            return start >= now || (e.exam == true && start.addingTimeInterval(Double(e.end-e.start)*60)>now)
+        })
+        let late = saved.filter{ $0.isDue && !$0.done && (PlanDates.instant($0) ?? .distantFuture)<now }
+        if !targets.isEmpty || !late.isEmpty {
+            VStack(alignment:.leading,spacing:10) {
+                HStack {
+                    Text("近期截止与考试").font(.headline)
+                    Spacer()
+                    if let older = CampusClock.sorted(late).last {
+                        Button("逾期 \(late.count) 项") {editor = older}.font(.footnote.bold()).foregroundStyle(.red)
+                    }
+                }
+                ForEach(Array(targets.prefix(3))) { e in
+                    Button {editor = e} label: {
+                        HStack {
+                            Text(e.badge).font(.caption.bold()).foregroundStyle(e.kind.color)
+                            Text(e.title).font(.subheadline).lineLimit(1)
+                            Spacer()
+                            Text(e.countdown(now)).font(.caption.weight(.medium).monospacedDigit()).foregroundStyle(accent)
+                        }.padding(.vertical,3)
+                    }.buttonStyle(.plain)
+                }
+            }.padding(14).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:16))
+        }
+    }
     private var tools:some View {
         LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:4),spacing:14) {
-            ForEach(PlanFeature.allCases) { f in
+            ForEach(PlanFeature.allCases.filter{$0 != .settings}) { f in
                 Button { feature = f } label: {
                     VStack(spacing:6) {
                         Image(systemName:f.symbol).font(.title3).frame(width:36,height:32)
@@ -153,6 +181,7 @@ struct PlannerHome: View {
                     VStack(alignment:.leading,spacing:18) {
                         calendarStrip
                         availability(rows,free)
+                        upcoming(tick.date)
                         tools
                         if !status.isEmpty {Text(status).font(.footnote).foregroundStyle(.orange)}
                         if sync.active && !sync.message.isEmpty {
@@ -207,6 +236,9 @@ struct PlannerHome: View {
                     Button("今天") { day = Date() }
                 }
                 ToolbarItem(placement:.topBarTrailing) {
+                    Button { feature = .settings } label: {Image(systemName:"gearshape")}.accessibilityLabel("偏好设置")
+                }
+                ToolbarItem(placement:.topBarTrailing) {
                     Button { choosing = true } label: { Image(systemName:"calendar") }.accessibilityLabel("选择日期")
                 }
             }
@@ -219,6 +251,9 @@ struct PlannerHome: View {
                 Button("知道了") { problem = "" }
             } message: { Text(problem) }
             .onAppear { load() }
+            .task(id:phase) {
+                if phase == .active {await CampusAlerts.checkShipments()}
+            }
             .onChange(of:phase) { _,next in if next == .active {load()} }
             .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged)
                 .debounce(for:.milliseconds(500),scheduler:RunLoop.main)) { _ in
@@ -301,7 +336,7 @@ struct PlannerHome: View {
             HStack {
                 RoundedRectangle(cornerRadius:3).fill(e.kind.color).frame(width:4)
                 VStack(alignment:.leading,spacing:5) {
-                    Text(e.kind.rawValue).font(.caption.bold()).foregroundStyle(e.kind.color)
+                    Text(e.pickup == true && e.done ? "已取件" : e.badge).font(.caption.bold()).foregroundStyle(e.kind.color)
                     Text(e.title).font(.headline).strikethrough(e.done)
                     if let owner = e.owner,!owner.isEmpty { Label(owner,systemImage:"person").font(.caption) }
                     if !e.detail.isEmpty { Text(e.detail).font(.footnote).foregroundStyle(.secondary) }

@@ -46,6 +46,33 @@ def _build_opener(follow_redirects, cookiejar, unverified):''')
                 do { try await Task.sleep(for: .seconds(60)) } catch { break }
             }
         }""","")
+    express = "App/Sources/Features/Express/ExpressView.swift"
+    change(express,"struct ExpressView: View {","""struct ExpressView: View {
+    var planImport: ((ExpressParcel) -> Void)? = nil""")
+    change(express,"""                                    ExpressParcelRow(item: item)
+                                }
+                            }
+                        } else if state.busy""","""                                    ExpressParcelRow(item: item)
+                                }
+                                if let planImport {
+                                    Button { planImport(item) } label: {
+                                        Label("安排取件提醒", systemImage:"bell.badge")
+                                    }.buttonStyle(.borderless)
+                                }
+                            }
+                        } else if state.busy""")
+    reserves = "App/Sources/Features/Seat/MyReservesView.swift"
+    change(reserves,"struct MyReservesView: View {","""struct MyReservesView: View {
+    var planImport: ((Reserve) -> Void)? = nil""")
+    change(reserves,"                    if let scan = reserve.scanAction {","""                    if let planImport, [0,9,1].contains(reserve.status), reserve.startMs > 0,
+                       reserve.endMs > reserve.startMs {
+                        let a = Date(timeIntervalSince1970:Double(reserve.startMs)/1000)
+                        let b = Date(timeIntervalSince1970:Double(reserve.endMs)/1000)
+                        if b > Date() && PlanDates.cal.isDate(a,inSameDayAs:b) && PlanDates.minute(b)>PlanDates.minute(a) {
+                            Button("添加到时间轴与提醒") {planImport(reserve)}
+                        }
+                    }
+                    if let scan = reserve.scanAction {""")
     home = "App/Sources/Features/Home/HomeView.swift"
     change(home,"                    powerCard\n","")
     change(home,"case 0: FreeClassroomView()", 'case 0: Text("请到「时间轴」选择日期，点「找自习室」按空闲节次查询。")')
@@ -69,7 +96,7 @@ def _build_opener(follow_redirects, cookiejar, unverified):''')
     change("project.yml","PRODUCT_BUNDLE_IDENTIFIER: com.hitman.tgyou.widget","PRODUCT_BUNDLE_IDENTIFIER: org.campusplanner.timeline.ios.widget")
     change("project.yml","        CODE_SIGN_ENTITLEMENTS: Widget/Resources/TGYouWidget.entitlements\n","")
     project = root / "project.yml"
-    project.write_text(project.read_text().replace('"2.1.102"', '"2.2.0"').replace('"247"', '"248"'))
+    project.write_text(project.read_text().replace('"2.1.102"', '"2.3.0"').replace('"247"', '"249"'))
     change(bridge,'        catalog_buildings, _ = _classroom_catalog()','        catalog_buildings = []  # 只展示教务实际返回的可用楼栋')
     change("App/Sources/Features/Reminders/ClassReminderScheduler.swift","planned.prefix(60)","planned.prefix(36)")
     change("App/Sources/Features/AppModel.swift", """        let snapshot = WidgetSnapshotBuilder.weekAhead(schedule: schedule, settings: settings, adjustments: adjustments)

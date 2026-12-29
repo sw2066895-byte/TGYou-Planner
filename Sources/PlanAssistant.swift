@@ -5,6 +5,19 @@ import Vision
 import FoundationModels
 #endif
 
+enum PlanOCR {
+    static func read(_ data:Data) async throws -> String {
+        try await Task.detached(priority:.userInitiated) {
+                        let request = VNRecognizeTextRequest()
+                        request.recognitionLevel = .accurate
+                        request.recognitionLanguages = ["zh-Hans","en-US"]
+                        request.usesLanguageCorrection = true
+                        try VNImageRequestHandler(data:data,options:[:]).perform([request])
+                        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator:"\n")
+                    }.value
+    }
+}
+
 struct PlanCapture: View {
     let context:PlanContext
     let edit:(PlanEntry)->Void
@@ -37,14 +50,7 @@ struct PlanCapture: View {
                 defer { busy = false }
                 do {
                     guard let data = try await item.loadTransferable(type:Data.self) else { throw CocoaError(.fileReadCorruptFile) }
-                    let text = try await Task.detached(priority:.userInitiated) {
-                        let request = VNRecognizeTextRequest()
-                        request.recognitionLevel = .accurate
-                        request.recognitionLanguages = ["zh-Hans","en-US"]
-                        request.usesLanguageCorrection = true
-                        try VNImageRequestHandler(data:data,options:[:]).perform([request])
-                        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator:"\n")
-                    }.value
+                    let text = try await PlanOCR.read(data)
                     source = text
                     hint = text.isEmpty ? "未识别到文字，请换张截图或粘贴原文。" : "删掉状态栏、聊天时间等无关内容，再点提取。"
                 } catch { hint = "图片读取失败，请尝试裁剪或粘贴通知。" }
@@ -57,8 +63,13 @@ struct PlanCapture: View {
         let day = n.date ?? context.day
         let start = n.times.indices.contains(selection) ? n.times[selection] : 540
         let second = n.times.indices.contains(selection+1) ? n.times[selection+1] : -1
-        let finish = min(1439,second > start && !n.due ? second : start + (n.due ? 10 : 60))
+        let finish:Int = n.homework ? start+1 : min(1440,second > start && !n.due ? second : start + (n.due ? 10 : 60))
         return Section("识别草稿 · 保存前请核对") {
+            if n.parcel {
+                Label("快递取件通知",systemImage:"shippingbox")
+                Text("请核对原文的取件时限，选择方便的取件时间。取件码和原文不会填入日历。").font(.caption)
+                Button("安排取件提醒") { edit(CampusClock.pickupDraft(now:Date())) }
+            } else {
             Text(n.title)
             if n.date == nil { Text("未识别到日期，暂用所选日期。").foregroundStyle(.orange) }
             if n.times.isEmpty { Text("未识别到时间，暂填 09:00。").foregroundStyle(.orange) }
@@ -69,10 +80,13 @@ struct PlanCapture: View {
             }
             Text(PlanDates.key(day)+"  "+PlanMath.clock(start)+"–"+PlanMath.clock(finish))
             if !n.place.isEmpty { Label(n.place,systemImage:"mappin") }
-            Text(n.exam ? "考试 · 可生成复习计划" : n.due ? "截止节点 · 可拆分工作" : "学生工作 · 可调整分类")
+            Text(n.exam ? "考试 · 可生成复习计划" : n.homework ? "作业 · 核对截止时间" : n.due ? "截止节点 · 可拆分工作" : "学生工作 · 可调整分类")
+            Text("开启日历同步后，标题会写入日历。请删去标题中的个人信息。").font(.caption)
             Button("核对并编辑") {
-                edit(PlanEntry(day:PlanDates.key(day),title:n.title,detail:n.place,kind:n.exam ? .course : .work,
-                       start:start,end:finish,alert:15,exam:n.exam,deadline:n.due && !n.exam))
+                let kind:PlanKind = n.exam ? .course : n.homework ? .study : .work
+                edit(PlanEntry(day:PlanDates.key(day),title:n.title,detail:n.place,kind:kind,
+                       start:start,end:finish,alert:n.homework ? 60 : 15,exam:n.exam,deadline:n.due && !n.exam && !n.homework,homework:n.homework))
+            }
             }
         }
     }
@@ -92,7 +106,7 @@ struct PlanAsk: View {
             Section("查日程或找空档") {
                 TextField("明天下午能开一小时会吗？",text:$question,axis:.vertical)
                 Button("查询本机日程") { run() }.disabled(question.isEmpty || thinking)
-                ForEach(["明天下午能开一小时会吗？","今天还有什么安排？","后天上午能自习 90 分钟吗？","下周一有课吗？"],id:\.self) { s in
+                ForEach(["最近有什么作业要交？","下一节课在哪里？","最近有什么考试？","明天下午能开一小时会吗？","今天还有什么安排？","下周一有课吗？"],id:\.self) { s in
                     Button(s) { question = s; run() }.disabled(thinking)
                 }
             }
@@ -108,12 +122,58 @@ struct PlanAsk: View {
                 }
             }
             Text("查询先按日期、时段和时长在本机计算。可选 AI 仅使用系统设备端模型，取决于手机、地区和系统设置。不会自动修改日程。").font(.footnote)
-        }.navigationTitle("日程助手").scrollDismissesKeyboard(.interactively)
+            Section("校园服务") {
+                NavigationLink("查作业和截止时间") { PlanHomework(context:context,edit:edit) }
+                NavigationLink("查看空档与图书馆预约") {PlanLibrary(context:context,edit:edit)}
+                NavigationLink("取件提醒") {PlanDelivery(context:context,edit:edit)}
+                NavigationLink("水电余额") {PlanUtilities(context:context,edit:edit)}
+            }
+        }.navigationTitle("AI 校园助理").scrollDismissesKeyboard(.interactively)
     }
     private func run() {
         suggestions = []; advice = ""
         let q = question.trimmingCharacters(in:.whitespacesAndNewlines)
+        let now = Date()
+        let relevant = CampusClock.sorted(context.saved.filter{ !$0.done })
+        if q.contains("下一节") || q.contains("下节课") {
+            let dayList = (0...6).map{ PlanDates.shift(now,$0) }
+            let upcoming = dayList.flatMap { context.entries($0) }.first{ e in
+                e.kind == .course && e.exam != true && (PlanDates.instant(e) ?? .distantPast)>now
+            }
+            if let e = upcoming {
+                outcome = e.day+" "+PlanTools.text(e.interval)+"  "+e.title+(e.detail.isEmpty ? " · 未记录地点" : " · "+e.detail)
+            } else {outcome = "未来七天未找到下一节已记录的课程，请确认已同步课表。"}
+            facts = outcome
+            return
+        }
         let n = PlanNotice(q)
+        if q.contains("作业") || q.contains("考试") || q.contains("快递") || q.contains("取件") || q.contains("截止") {
+            let rows = relevant.filter{ e in
+                if let d = n.date, e.day != PlanDates.key(d) {return false}
+                if q.contains("作业") {return e.homework == true}
+                if q.contains("考试") {return e.exam == true && (PlanDates.instant(e) ?? .distantPast).addingTimeInterval(Double(e.end-e.start)*60)>now}
+                if q.contains("快递") || q.contains("取件") {return e.pickup == true}
+                return e.isDue
+            }
+            let lines = rows.prefix(12).map { e in "\(e.day) \(PlanMath.clock(e.start))  \(e.title) · \(e.countdown(now))" }
+            outcome = lines.isEmpty ? "没有匹配的本机记录。可从下方校园服务查询并导入。" : lines.joined(separator:"\n")
+            facts = "根据本机记录回答 "+String(q.prefix(180))+"\n"+String(outcome.prefix(1400))
+            return
+        }
+        if q.contains("电费") || q.contains("水费") || q.contains("余额") {
+            let defaults = UserDefaults.standard
+            let amount = defaults.string(forKey:"plan.power.latest") ?? ""
+            let value = amount.isEmpty ? "未记录" : amount+(defaults.string(forKey:"plan.power.unit") ?? "")
+            let water = UJingStore().account()
+            outcome = "电费上次手动记录 "+value+"\nU净上次读数 "+(water.loggedIn ? water.balanceText : "未登录")+"\n请进入下方水电余额刷新核对。"
+            facts = outcome
+            return
+        }
+        if q.contains("预约") || q.contains("图书馆") {
+            outcome = "请点下方「查看空档与图书馆预约」，选择区域、座位和时间，在预约页确认。"
+            facts = outcome
+            return
+        }
         let day = n.date ?? context.day
         let rows = context.entries(day)
         var window = PlanMath.window
@@ -129,6 +189,11 @@ struct PlanAsk: View {
         let busy = rows.filter { $0.interval.overlaps(window) && (!q.contains("有课") || $0.kind == .course) }
         let prefix = PlanDates.key(day)+"  "+PlanTools.text(window)+"\n"
         let request = ["空","安排得下","有时间","自习","开会","分钟","小时","有空","约","能开"].contains { q.contains($0) }
+        if !request && n.date == nil && !["课","安排","日程","今天","会议","明天","现在","待办","上课"].contains(where:{q.contains($0)}) {
+            outcome = "这个问题需要设备端 AI。可点下方按钮咨询，实时余座、作业和余额请以对应平台为准。"
+            facts = "用户问题："+String(q.prefix(400))+"。未提供实时数据。仅可给出学习或规划建议，不确定请明确说明。"
+            return
+        }
         if !request {
             outcome = prefix + (busy.isEmpty ? "这个时段没有已记录的相关安排。" :
                 busy.map{ PlanTools.text($0.interval)+"  "+$0.title }.joined(separator:"\n"))

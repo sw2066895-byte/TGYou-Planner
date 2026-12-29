@@ -30,7 +30,7 @@ test -x "$widget/TGYouWidget"
 lipo "$widget/TGYouWidget" -verify_arch arm64
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$widget/Info.plist")" = org.campusplanner.timeline.ios.widget
 /usr/libexec/PlistBuddy -c 'Print :NSCalendarsFullAccessUsageDescription' "$app/Info.plist"
-test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 248
+test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = 249
 test -f "$app/NOTICE.txt"
 test -x "$app/TGYou"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = org.campusplanner.timeline.ios

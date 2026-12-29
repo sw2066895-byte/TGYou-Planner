@@ -20,6 +20,8 @@ struct PlanEntry: Identifiable, Codable, Equatable {
     var deadline: Bool?
     var actual: Int?
     var group: String?
+    var homework: Bool?
+    var pickup: Bool?
     var interval: Range<Int> { start..<end }
     func conflicts(_ b: Self) -> Bool {
         id != b.id && day == b.day && start < b.end && end > b.start
@@ -113,6 +115,8 @@ struct PlanNotice {
     var place = ""
     var due = false
     var exam = false
+    var homework = false
+    var parcel = false
     var title = ""
     static func matches(_ pattern:String,_ text:String) -> [[String]] {
         guard let regex = try? NSRegularExpression(pattern:pattern) else { return [] }
@@ -125,7 +129,7 @@ struct PlanNotice {
         let text = String(input.prefix(5000)).replacingOccurrences(of:"：",with:":")
         let cal = PlanDates.cal
         let year = cal.component(.year,from:now)
-        if let g = Self.matches(#"(?:(20\d\d)[年./-])?(\d{1,2})[月./-](\d{1,2})(?:日|号)?(?![\d:])"#,text).first,
+        if let g = Self.matches(#"(?<![\d:])(?:(20\d\d)[年./-])?(\d{1,2})[月./-](\d{1,2})(?:日|号)?(?![\d:])"#,text).first,
            let m = Int(g[2]),let d = Int(g[3]) {
             var y = Int(g[1]) ?? year
             if g[1].isEmpty && m < cal.component(.month,from:now)-5 { y += 1 }
@@ -150,6 +154,8 @@ struct PlanNotice {
             ?? Self.matches(#"(?:[一二三四五]公教)?\d?[A-Za-z]\d{3,4}"#,text).first?[0] ?? ""
         due = ["截止","截至","之前","前提交","前完成","前上交","前报送","前交"].contains { text.contains($0) }
         exam = text.contains("考试") || text.contains("期末考")
+        homework = ["作业","习题","实验报告","课后练习","交报告","学习通任务"].contains { text.contains($0) } && !exam
+        parcel = ["取件码","取货码","快递已到","取件通知","包裹已到","凭码取件"].contains { text.contains($0) }
         let lines = text.components(separatedBy:.newlines).map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{!$0.isEmpty}
         let line = lines.first { s in ["会议","例会","通知","考试","培训","提交","讲座","上交","报送","收集"].contains { s.contains($0) } } ?? lines.first ?? ""
         title = String(line.replacingOccurrences(of:"@全体成员",with:"").prefix(36))
@@ -183,7 +189,7 @@ enum PlanTools {
         var slots:[(String,Int)] = []
         let days = min(60,PlanDates.cal.dateComponents([.day],from:PlanDates.cal.startOfDay(for:now),to:end).day ?? -1)
         guard days>=0 else{return []}
-        let studying = target.exam == true
+        let studying = target.exam == true || target.homework == true
         for offset in 0...days {
             let d = PlanDates.shift(end,-offset)
             let list = entries(d)
@@ -205,9 +211,78 @@ enum PlanTools {
         let names = studying ? ["梳理考点","专项练习","限时模拟","错题复盘","考前回顾"] : ["发布通知","跟进进度","核对汇总","提交确认"]
         return slots.reversed().enumerated().map { i, pair in
             let index = min(names.count-1,i*names.count/max(1,slots.count))
-            let name = studying ? (i == slots.count-1 ? "考前回顾" : names[index]) : names[max(0,names.count-slots.count+i)]
+            let name = target.homework == true ? (i == slots.count-1 ? "检查并提交" : "完成作业") : studying ? (i == slots.count-1 ? "考前回顾" : names[index]) : names[max(0,names.count-slots.count+i)]
             return PlanEntry(day:pair.0,title:name+" · "+target.title,detail:target.detail,kind:studying ? .study : .work,
                 start:pair.1,end:pair.1+length,owner:target.owner,alert:target.alert,group:target.id)
+        }
+    }
+}
+
+extension PlanEntry {
+    var isDue:Bool { homework == true || deadline == true }
+    var badge:String {
+        if homework == true {return "作业"}
+        if exam == true {return "考试"}
+        if pickup == true {return "待取件"}
+        if deadline == true {return "工作截止"}
+        return kind.rawValue
+    }
+    func countdown(_ now:Date) -> String {
+        guard let a = PlanDates.instant(self) else {return "请核对日期"}
+        if done {return "已完成"}
+        let delta = a.timeIntervalSince(now)
+        if delta < 0 {
+            if exam == true {return -delta<Double(end-start)*60 ? "考试中" : "已结束"}
+            return "已逾期 "+CampusClock.span(-delta)
+        }
+        return delta == 0 ? "现在" : "还剩 "+CampusClock.span(delta)
+    }
+}
+
+enum CampusClock {
+    static func span(_ seconds:Double) -> String {
+        let n = max(1,Int(ceil(seconds/60)))
+        if n>=1440 {return "\(n/1440)天 \((n%1440)/60)小时 \(n%60)分"}
+        return PlanMath.duration(n)
+    }
+    static func sorted(_ entries:[PlanEntry]) -> [PlanEntry] {
+        entries.sorted { a,b in a.day == b.day ? a.start < b.start : a.day < b.day }
+    }
+    static func remaining(_ text:String,now:Date) -> Date? {
+        if text.contains("剩余") {
+            let matches = PlanNotice.matches(#"(\d+(?:\.\d+)?)\s*(天|日|小时|时|分钟|分|秒)"#,text)
+            var seconds = 0.0
+            for m in matches {
+                let unit = ["天":86400,"日":86400,"小时":3600,"时":3600,"分钟":60,"分":60,"秒":1][m[2]] ?? 0
+                seconds += (Double(m[1]) ?? 0)*Double(unit)
+            }
+            if seconds>0 && seconds<366*86400 {return now.addingTimeInterval(seconds)}
+            return nil
+        }
+        let notice = PlanNotice(text,now:now)
+        guard let d = notice.date, let m = notice.times.first else {return nil}
+        return PlanDates.plus(d,m)
+    }
+    static func reading(_ text:String) -> (String,String)? {
+        let pattern = #"(?:剩余电量|剩余金额|可用余额|剩余电费|电费余额|剩余度数|当前余额|账户余额|钱包余额|余额|余量)[\s:：￥¥]*(-?\d{1,6}(?:\.\d{1,4})?)\s*(度|元|kWh|KWh|kW·h|千瓦时)?"#
+        guard let match = PlanNotice.matches(pattern,text).first else {return nil}
+        return (match[1],match[2].isEmpty ? "" : match[2]=="元" ? "元" : "度")
+    }
+    static func pickupDraft(now:Date,place:String = "") -> PlanEntry {
+        var when = now.addingTimeInterval(30*60)
+        if PlanDates.minute(when)>1365 {when=PlanDates.plus(PlanDates.shift(when,1),540)}
+        if PlanDates.minute(when)<420 {when=PlanDates.plus(when,540)}
+        let m = PlanDates.minute(when)
+        return PlanEntry(day:PlanDates.key(when),title:"去取快递",detail:place,kind:.life,start:m,end:m+15,alert:5,pickup:true)
+    }
+    static func copies(_ e:PlanEntry,extra:Int,stride:Int) -> [PlanEntry] {
+        guard e.kind == .course,e.exam != true,let first = PlanDates.day(e.day),extra>0 else {return []}
+        return (1...min(extra,24)).map { i in
+            var next = e
+            next.day = PlanDates.key(PlanDates.shift(first,7*stride*i))
+            next.id = UUID().uuidString
+            next.group = e.id
+            return next
         }
     }
 }

@@ -3,11 +3,18 @@ import UserNotifications
 import WidgetKit
 
 enum PlanFeature:String,CaseIterable,Identifiable {
-    case calendar = "Apple 日历", notice = "通知识别", work = "学生工作", exams = "考试复习"
-    case assistant = "日程助手", study = "找自习室", together = "两人空档", settings = "偏好设置"
+    case smart = "智能课表", homework = "作业倒计时", exams = "考试倒计时", work = "学生工作"
+    case notice = "微信识别", assistant = "AI 校园助理", seat = "图书馆预约", study = "找自习室"
+    case parcels = "快递取件", utilities = "水电费", together = "两人空档", calendar = "Apple 日历"
+    case settings = "偏好设置"
     var id:String {rawValue}
     var symbol:String {
         switch self {
+        case .smart:return "calendar.day.timeline.left"
+        case .homework:return "doc.text"
+        case .seat:return "books.vertical"
+        case .parcels:return "shippingbox"
+        case .utilities:return "bolt.fill"
         case .calendar: return "calendar"
         case .notice:return "text.viewfinder"
         case .work:return "checklist"
@@ -30,6 +37,11 @@ struct PlanHub: View {
     @State private var showDone = false
     @MainActor @ViewBuilder var pane: some View {
         switch route {
+        case .smart: PlanWeek(context:context,edit:{draft = $0})
+        case .homework: PlanHomework(context:context,edit:{draft = $0})
+        case .seat: PlanLibrary(context:context,edit:{draft = $0})
+        case .parcels: PlanDelivery(context:context,edit:{draft = $0})
+        case .utilities: PlanUtilities(context:context,edit:{draft = $0})
         case .calendar: PlanCalendarSettings(sync:sync,context:context)
         case .notice: PlanCapture(context:context,edit:{ draft = $0 })
         case .work: work
@@ -194,8 +206,8 @@ enum PlanSignals {
         for (e,fire) in future.prefix(limit) {
             guard !Task.isCancelled else {return ""}
             let msg = UNMutableNotificationContent()
-            msg.title = e.title
-            msg.body = (e.deadline == true ? "截止 " : "开始 ")+PlanMath.clock(e.start)
+            msg.title = e.pickup == true ? "快递取件提醒" : e.title
+            msg.body = (e.isDue ? "截止 " : "开始 ")+PlanMath.clock(e.start)
             msg.sound = .default
             let parts = Calendar.current.dateComponents([.year,.month,.day,.hour,.minute],from:fire)
             let trigger = UNCalendarNotificationTrigger(dateMatching:parts,repeats:false)
