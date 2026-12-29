@@ -9,6 +9,29 @@ def prepare(root):
         if source.count(before) != 1:
             raise RuntimeError(f"上游结构不匹配 {rel} {before[:50]}")
         p.write_text(source.replace(before, after), encoding="utf-8")
+    bridge = "App/Resources/python/urp_bridge.py"
+    client = "App/Resources/python/requests.py"
+    change(bridge, "sess.verify = False", "sess.verify = True")
+    change(bridge, "与免证书", "与证书验证")
+    change(client, "不校验证书", "校验证书")
+    change(client, "import http.cookiejar", "import os\nimport http.cookiejar")
+    change(client, "    ctx = ssl.create_default_context()", '''    bundle = os.path.join(os.path.dirname(__file__), "planner-roots.pem")
+    ctx = ssl.create_default_context(cafile=bundle)''')
+    change(client, "def _build_opener(follow_redirects, cookiejar, unverified):", '''class _CampusOnly(urllib.request.BaseHandler):
+    # 默认打开钩子会再次检查重定向目标，检查发生在网络请求之前。
+    def default_open(self, req):
+        target = urllib.parse.urlsplit(req.full_url)
+        if target.scheme != "https" or target.netloc.lower() not in (
+            "jwxs.tiangong.edu.cn", "jwxs.tiangong.edu.cn:443"
+        ):
+            raise RuntimeError("已停止访问非教务 HTTPS 地址，请检查学校设置。")
+        return None
+
+
+def _build_opener(follow_redirects, cookiejar, unverified):''')
+    change(client, "handlers = [urllib.request.HTTPCookieProcessor(cookiejar)]",
+           "handlers = [_CampusOnly(), urllib.request.HTTPCookieProcessor(cookiejar)]")
+    change(client, "context=_tls_context(bool(unverified))","context=_tls_context(False)")
     nav = "App/Sources/Features/Navigation/MainTabView.swift"
     change(nav, "            ScheduleView()", '''            PlannerHome()
                 .tabItem { Label("时间轴", systemImage: "clock") }

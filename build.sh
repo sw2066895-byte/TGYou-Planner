@@ -6,6 +6,11 @@ python3 prepare.py upstream
 mkdir -p out/Payload
 cd upstream
 xcodebuild -version
+# 只导出构建机系统自带的公开根证书，不读取个人钥匙串。
+roots=App/Resources/python/planner-roots.pem
+security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain > "$roots"
+test "$(grep -c 'BEGIN CERTIFICATE' "$roots")" -gt 50
+PYTHONDONTWRITEBYTECODE=1 python3 ../Tests/network.py
 bash scripts/fetch-python.sh
 bash scripts/fetch-alipay.sh
 command -v xcodegen >/dev/null || brew install xcodegen
@@ -24,6 +29,8 @@ test -f "$app/NOTICE.txt"
 test -x "$app/TGYou"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = org.campusplanner.timeline.ios
 lipo -verify_arch arm64 "$app/TGYou"
+cmp "$app/python/planner-roots.pem" ../upstream/App/Resources/python/planner-roots.pem
+cmp "$app/python/requests.py" ../upstream/App/Resources/python/requests.py
 cmp "$app/python/urp_bridge.py" ../upstream/App/Resources/python/urp_bridge.py
 test "$(find "$lib/lib-dynload" -name '*-iphoneos.so' | wc -l)" -ge 60
 test "$(find "$lib" -name '*-iphonesimulator.so' | wc -l)" -eq 0
