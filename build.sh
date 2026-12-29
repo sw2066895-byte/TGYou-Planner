@@ -20,6 +20,7 @@ xcodebuild archive -quiet -project TGYou.xcodeproj -scheme TGYou \
   -archivePath "$PWD/build/Planner.xcarchive" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS=""
 cd ../out
+trap 'echo "安装包校验失败，脚本行号 $LINENO"' ERR
 cp -R ../upstream/build/Planner.xcarchive/Products/Applications/TGYou.app Payload/
 app=Payload/TGYou.app
 lib=$app/pyhome/lib/python3.12
@@ -28,13 +29,15 @@ test ! -d "$app/PlugIns"
 test -f "$app/NOTICE.txt"
 test -x "$app/TGYou"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = org.campusplanner.timeline.ios
-lipo -verify_arch arm64 "$app/TGYou"
+lipo "$app/TGYou" -verify_arch arm64
+lipo "$app/TGYou" -archs
 cmp "$app/python/planner-roots.pem" ../upstream/App/Resources/python/planner-roots.pem
 cmp "$app/python/requests.py" ../upstream/App/Resources/python/requests.py
 cmp "$app/python/urp_bridge.py" ../upstream/App/Resources/python/urp_bridge.py
 test "$(find "$lib/lib-dynload" -name '*-iphoneos.so' | wc -l)" -ge 60
 test "$(find "$lib" -name '*-iphonesimulator.so' | wc -l)" -eq 0
 test ! -e "$app/PowerClient.txt"
+echo "已核对教务依赖、扩展目录和主程序"
 zip -qry Planner.ipa Payload
 unzip -tq Planner.ipa
 shasum -a 256 Planner.ipa | tee Planner.sha256
