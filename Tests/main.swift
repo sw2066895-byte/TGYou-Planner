@@ -58,3 +58,22 @@ precondition(assignment.count==1 && assignment[0].kind == .study && assignment[0
 let pickup = CampusClock.pickupDraft(now:PlanDates.plus(anchor,1439))
 precondition(pickup.day == "2031-01-01" && pickup.start==540 && pickup.end==555)
 print("已通过倒计时、跨年排课、余额提取、作业和快递提醒检查")
+
+let intentions = StudioTask.read("明天复习三小时，处理一小时工作，半小时建模，晚上散步45分钟")
+precondition(intentions.map(\.length)==[180,60,30,45])
+let auto = StudioPlanner.arrange(intentions,date:anchor,rows:[],rules:rules,exam:true,now:anchor)
+precondition(auto.events.count==4 && auto.skipped.isEmpty)
+for x in auto.events {
+    precondition(!auto.events.contains(where:{ x.conflicts($0) }))
+    precondition(!x.interval.overlaps(780..<810))
+    if x.kind == .life {precondition(x.start>=1080)}
+}
+let impossible = StudioPlanner.arrange(intentions,date:anchor,rows:[item(0,1440)],rules:rules,exam:false,now:anchor)
+precondition(impossible.events.isEmpty && impossible.skipped.count==4)
+let meter = [StudioRecord(type:"meter",title:"",date:anchor,amount:12),StudioRecord(type:"meter",title:"",date:anchor.addingTimeInterval(86400),amount:9)]
+precondition(StudioMetrics.estimate(meter)==3)
+precondition(StudioMetrics.estimate(meter+[StudioRecord(type:"meter",title:"",date:anchor.addingTimeInterval(172800),amount:30)])==nil)
+var learn = item(480,600)
+learn.kind = .study
+precondition(StudioMetrics.overlap([learn,item(540,660),item(550,580)])==60)
+print("已通过智能排程、保护时段、课业冲突去重和充值断点测试")

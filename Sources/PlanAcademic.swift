@@ -1,3 +1,4 @@
+import UserNotifications
 import SwiftUI
 
 struct PlanTick: View {
@@ -17,6 +18,8 @@ struct PlanTick: View {
 }
 
 struct PlanHomework:View {
+    @AppStorage("studio.todo.enabled") private var watch = false
+    @AppStorage("studio.todo.status") private var summary = ""
     let context:PlanContext
     let edit:(PlanEntry)->Void
     @State private var items:[StudyTodo] = []
@@ -60,6 +63,17 @@ struct PlanHomework:View {
                 Text("勾选只更新时序，请在课程平台完成提交。").font(.caption)
             }
             Section("从学习通导入") {
+                Toggle("打开时序时检查作业变动",isOn:$watch).onChange(of:watch){_,v in
+                    if v {Task{await StudioSync.homework()}}
+                    else {
+                        summary=""
+                        UserDefaults.standard.removeObject(forKey:"studio.todo.history")
+                        UserDefaults.standard.removeObject(forKey:"studio.todo.check")
+                        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers:["studio.todo"])
+                    }
+                }
+                if watch {Text(summary).font(.caption)}
+                Text("登录后回到前台检查，至少间隔 30 分钟。按课程、标题和估算截止时间比对，可能漏报或重复提示。请手动确认导入与改期。").font(.caption)
                 NavigationLink("登录或打开学习通") {XuexitongView()}
                 Button("读取未完成的作业") { fetch() }.disabled(busy)
                 if busy {ProgressView()}

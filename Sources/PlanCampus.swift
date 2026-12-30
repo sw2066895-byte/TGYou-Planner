@@ -89,8 +89,13 @@ struct PlanRooms: View {
                 let valid = first.rooms.filter { room in
                     room.campus == campus && !room.buildingName.isEmpty && page.sections.allSatisfy { sec in sec.rooms.contains { $0.id == room.id } }
                 }
-                rooms = valid.sorted { $0.capacity > $1.capacity }
-                message = rooms.isEmpty ? "教务本次没有返回符合条件的教室。" : "共 \(rooms.count) 间，按座位数排列。查询结果不等于预约，现场使用请遵守学校安排。"
+                let end = range?.upperBound ?? 1440
+                let place = context.entries(context.day).first(where:{$0.kind == .course && $0.start>=end})?.detail ?? ""
+                rooms = valid.sorted { a,b in
+                    let nearA = place.contains(a.buildingName), nearB = place.contains(b.buildingName)
+                    return nearA == nearB ? a.capacity > b.capacity : nearA
+                }
+                message = rooms.isEmpty ? "教务本次没有返回符合条件的教室。" : "共 \(rooms.count) 间，按下节课地点匹配楼栋优先，再按座位数排列。查询结果不等于预约，现场使用请遵守学校安排。"
             } catch { message = error.localizedDescription }
         }
     }
@@ -129,6 +134,8 @@ struct PlanTogether: View {
             }
             Section("共同空闲") {
                 if let row = matched {
+                    StudioStrip(title:"我的空档 · 07:00 – 23:00",ranges:slots(day))
+                    StudioStrip(title:"对方空档 · 07:00 – 23:00",ranges:PlanTools.parseSlots(row))
                     let pairs = PlanTools.common(slots(day),PlanTools.parseSlots(row)).filter{$0.count>=minimum}
                     if pairs.isEmpty { Text("请核对时间格式，或尝试缩短时长。") }
                     ForEach(pairs,id:\.self) { r in

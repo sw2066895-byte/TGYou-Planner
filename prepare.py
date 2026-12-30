@@ -33,12 +33,8 @@ def _build_opener(follow_redirects, cookiejar, unverified):''')
            "handlers = [_CampusOnly(), urllib.request.HTTPCookieProcessor(cookiejar)]")
     change(client, "context=_tls_context(bool(unverified))","context=_tls_context(False)")
     nav = "App/Sources/Features/Navigation/MainTabView.swift"
-    change(nav, "            ScheduleView()", '''            PlannerHome()
-                .tabItem { Label("时间轴", systemImage: "clock") }
-                .tag(1)
-
-            ScheduleView()''')
-    change(nav, "@State private var selection = 0", "@State private var selection = 1")
+    tabs = (root / nav).read_text()
+    change(nav, tabs[tabs.index("        TabView(selection:"):tabs.index("        .task(id: launchComplete")], "        PlannerHome()\n")
     change(nav, """        .task(id: launchComplete && scenePhase == .active) {
             guard launchComplete, scenePhase == .active else { return }
             while !Task.isCancelled {
@@ -73,6 +69,44 @@ def _build_opener(follow_redirects, cookiejar, unverified):''')
                         }
                     }
                     if let scan = reserve.scanAction {""")
+    seat = "App/Sources/Features/Seat/SeatListView.swift"
+    change(seat, "struct SeatListView: View {", """struct SeatListView: View {
+    @AppStorage("studio.room") private var lastRoom = "" """ )
+    change(seat, "ForEach(rooms) { room in", "ForEach(rooms.sorted { ($0.name == lastRoom ? 0 : 1) < ($1.name == lastRoom ? 0 : 1) }) { room in")
+    seat = "App/Sources/Features/Seat/SeatBookingSheet.swift"
+    change(seat,'                message = "预约成功：',"""                UserDefaults.standard.set(room.name,forKey:"studio.room")
+                UserDefaults.standard.set(seat,forKey:"studio.seat."+room.name)
+                message = "预约成功：""")
+    change(seat,'                        TextField("座位号", text: $seatNumber)',"""                        if let last = UserDefaults.standard.string(forKey:"studio.seat."+room.name) {
+                            Button("上次 "+last) { seatNumber = last }.buttonStyle(.borderless).disabled(busy || loading)
+                        }
+                        TextField("座位号", text: $seatNumber)""")
+    app = root / "App/Sources/TGYouApp.swift"
+    source = app.read_text()
+    assert source.count("enum PowerBackground {") == 1
+    app.write_text(source.split("enum PowerBackground {")[0]+"""enum PowerBackground {
+    static let identifier = "org.campusplanner.timeline.ios.refresh"
+    static func schedule() {
+        let prefs = UserDefaults.standard
+        guard prefs.bool(forKey:"plan.ship.watch"),prefs.bool(forKey:"studio.bg") else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:identifier)
+            prefs.removeObject(forKey:"studio.bg.status")
+            return
+        }
+        let request = BGAppRefreshTaskRequest(identifier:identifier)
+        request.earliestBeginDate = Date().addingTimeInterval(1800)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            prefs.removeObject(forKey:"studio.bg.status")
+        } catch {prefs.set("后台查件暂不可用，请在前台检查。",forKey:"studio.bg.status")}
+    }
+    @MainActor static func refresh() async {
+        schedule()
+        guard !Task.isCancelled,UserDefaults.standard.bool(forKey:"studio.bg") else {return}
+        await CampusAlerts.checkShipments()
+    }
+}
+""")
     home = "App/Sources/Features/Home/HomeView.swift"
     change(home,"                    powerCard\n","")
     change(home,"case 0: FreeClassroomView()", 'case 0: Text("请到「时间轴」选择日期，点「找自习室」按空闲节次查询。")')
@@ -96,7 +130,7 @@ def _build_opener(follow_redirects, cookiejar, unverified):''')
     change("project.yml","PRODUCT_BUNDLE_IDENTIFIER: com.hitman.tgyou.widget","PRODUCT_BUNDLE_IDENTIFIER: org.campusplanner.timeline.ios.widget")
     change("project.yml","        CODE_SIGN_ENTITLEMENTS: Widget/Resources/TGYouWidget.entitlements\n","")
     project = root / "project.yml"
-    project.write_text(project.read_text().replace('"2.1.102"', '"2.3.0"').replace('"247"', '"249"'))
+    project.write_text(project.read_text().replace('"2.1.102"', '"3.0.0"').replace('"247"', '"250"'))
     change(bridge,'        catalog_buildings, _ = _classroom_catalog()','        catalog_buildings = []  # 只展示教务实际返回的可用楼栋')
     change("App/Sources/Features/Reminders/ClassReminderScheduler.swift","planned.prefix(60)","planned.prefix(36)")
     change("App/Sources/Features/AppModel.swift", """        let snapshot = WidgetSnapshotBuilder.weekAhead(schedule: schedule, settings: settings, adjustments: adjustments)
@@ -137,6 +171,7 @@ struct PlanSmallLock: View {
     change("Shared/JsonFileStore.swift",'static let appGroupID = "group.com.hitman.tgyou"','static let appGroupID = "group.org.campusplanner.timeline.ios"')
     info = root / "App/Info.plist"
     d = plistlib.loads(info.read_bytes())
+    d["BGTaskSchedulerPermittedIdentifiers"] = ["org.campusplanner.timeline.ios.refresh"]
     d["CFBundleDisplayName"] = "时序"
     d.pop("CFBundleURLTypes",None)
     d["NSSupportsLiveActivities"] = True

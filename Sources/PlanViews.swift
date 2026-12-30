@@ -6,6 +6,13 @@ enum PlanFeature:String,CaseIterable,Identifiable {
     case smart = "智能课表", homework = "作业倒计时", exams = "考试倒计时", work = "学生工作"
     case notice = "微信识别", assistant = "AI 校园助理", seat = "图书馆预约", study = "找自习室"
     case parcels = "快递取件", utilities = "水电费", together = "两人空档", calendar = "Apple 日历"
+    case arrange = "智能排程"
+    case pending = "全部待办"
+    case board = "项目与分工"
+    case finals = "期末复习"
+    case analysis = "时间分析"
+    case pair = "双人空间"
+    case life = "校园生活"
     case settings = "偏好设置"
     var id:String {rawValue}
     var symbol:String {
@@ -22,6 +29,13 @@ enum PlanFeature:String,CaseIterable,Identifiable {
         case .assistant:return "sparkles"
         case .study:return "building.2"
         case .together:return "person.2"
+        case .arrange:return "wand.and.stars"
+        case .pending:return "list.bullet.circle"
+        case .board:return "person.3.fill"
+        case .finals:return "book.fill"
+        case .analysis:return "chart.bar.fill"
+        case .pair:return "heart.fill"
+        case .life:return "leaf.fill"
         case .settings:return "slider.horizontal.3"
         }
     }
@@ -49,6 +63,13 @@ struct PlanHub: View {
         case .assistant: PlanAsk(context:context,edit:{ draft = $0 })
         case .study: PlanRooms(context:context,edit:{ draft = $0 })
         case .together: PlanTogether(context:context,edit:{ draft = $0 })
+        case .arrange: StudioArrange(context:context,target:max(context.day,Date()))
+        case .pending: StudioPending(context:context,edit:{draft = $0})
+        case .board: StudioBoard(context:context,edit:{draft = $0})
+        case .finals: StudioFinals(context:context,edit:{draft = $0})
+        case .analysis: StudioAnalysis(context:context)
+        case .pair: StudioPair(context:context,edit:{draft = $0})
+        case .life: StudioLife(context:context,edit:{draft = $0})
         case .settings: PlanPreferences()
         }
     }
@@ -134,6 +155,9 @@ struct PlanPreferences: View {
             }
             Section("本机数据") {
                 Text("重装前可导出备份，文件包含个人安排及备注，妥善保管。")
+                if FileManager.default.fileExists(atPath:Studio.file.path) {
+                    ShareLink(item:Studio.file) {Label("导出工作台、校园与双人记录 JSON",systemImage:"square.and.arrow.up")}
+                }
                 if FileManager.default.fileExists(atPath:PlanSignals.file.path) {
                     ShareLink(item:PlanSignals.file) {Label("导出个人安排 JSON",systemImage:"square.and.arrow.up")}
                 }

@@ -31,6 +31,9 @@ struct PlanCapture: View {
     var body: some View {
         Form {
             Section("从微信通知创建") {
+                DisclosureGroup("从系统分享菜单送入") {
+                    Text("在「快捷指令」新建指令，打开「在共享表单中显示」，接收图像或文本，添加「时序 · 识别截图」或「时序 · 提取通知」，参数选快捷指令输入。也可直接在这里选图。").font(.footnote)
+                }
                 PhotosPicker(selection:$choice,matching:.images) {
                     Label("从相册选一张截图",systemImage:"photo.on.rectangle")
                 }.disabled(busy)
@@ -43,6 +46,9 @@ struct PlanCapture: View {
             if link && !source.isEmpty { summary }
             Text("仅识别你选中的图片或输入的文字。相对日期按今天推算，转发或旧截图请手动改期。原图不会写入日程。").font(.footnote)
         }.navigationTitle("通知识别").scrollDismissesKeyboard(.interactively)
+        .onChange(of:StudioInbox.shared.text,initial:true) {_,text in
+            if !text.isEmpty && source.isEmpty {source=text;StudioInbox.shared.text=""}
+        }
         .onChange(of:choice) { _,item in
             guard let item else { return }
             busy = true; link = false; source = ""; hint = ""
@@ -103,6 +109,11 @@ struct PlanAsk: View {
     @State private var facts = ""
     var body: some View {
         Form {
+            Section("规划与导入") {
+                NavigationLink("智能排程 · 多项任务与冲突顺延") {StudioArrange(context:context,target:max(context.day,Date()))}
+                NavigationLink("微信文字或截图识别") {PlanCapture(context:context,edit:edit)}
+                NavigationLink("自选外部模型 · 需自行配置") {StudioExternal()}
+            }
             Section("查日程或找空档") {
                 TextField("明天下午能开一小时会吗？",text:$question,axis:.vertical)
                 Button("查询本机日程") { run() }.disabled(question.isEmpty || thinking)

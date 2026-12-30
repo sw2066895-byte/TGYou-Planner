@@ -38,19 +38,21 @@ enum CampusAlerts {
             return
         }
         let key = "plan.ship.last."+platform.rawValue
-        let last = prefs.integer(forKey:key)
+        let history = Set(prefs.stringArray(forKey:key) ?? [])
+        let latest = Set(items.map { StudioSync.digest($0.number.isEmpty ? $0.id : $0.number) })
         let stamp = Date().formatted(.dateTime.month().day().hour().minute())
         var message = "\(platform.title) · \(stamp) 查到 \(items.count) 件待取"
-        if items.count > last {
+        if !latest.subtracting(history).isEmpty {
             let result = await send("campus.pickup","有新的待取快递","打开时序核对取件地点和取件码。")
             message += "  "+result
         }
-        prefs.set(items.count,forKey:key)
+        prefs.set(Array(latest),forKey:key)
         prefs.set(message,forKey:"plan.ship.status")
     }
 }
 
 struct PlanDelivery:View {
+    @AppStorage("studio.bg") private var background = false
     let context:PlanContext
     let edit:(PlanEntry)->Void
     @AppStorage("plan.ship.watch") private var watch = false
@@ -65,23 +67,30 @@ struct PlanDelivery:View {
                     })
                 } label: { Label("登录平台、查询包裹和取件码",systemImage:"shippingbox") }
                 Text("淘宝／菜鸟、拼多多、京东、顺丰。按平台提示登录，实际支持情况以查询结果为准。可从包裹行添加定时提醒。").font(.caption)
-                Toggle("回到时间轴时检查待取数量",isOn:$watch)
+                Toggle("回到时序时检查待取包裹",isOn:$watch)
                     .onChange(of:watch) { _,v in
                         if v { check() }
                         else {
+                            background = false
+                            PowerBackground.schedule()
                             status = ""
                             UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers:["campus.pickup"])
                             for p in ExpressPlatform.allCases { UserDefaults.standard.removeObject(forKey:"plan.ship.last."+p.rawValue) }
                         }
                     }
                 if watch {
+                    Toggle("允许系统安排后台查件",isOn:$background)
+                        .onChange(of:background){_,_ in PowerBackground.schedule()}
                     Button("立即检查") {check()}.disabled(checking)
                     if checking {ProgressView()}
                     if !status.isEmpty {Text(status).font(.footnote)}
                 }
-                Text("仅在前台查询最近使用的已登录平台，自动检查间隔至少 30 分钟。数量增加才通知，换件但总数不变时可能漏报。").font(.caption)
+                Text("检查最近使用的已登录平台，比对包裹标识，首次检查可能提醒已有包裹。自动检查至少间隔 30 分钟，后台时机由系统决定，无法保证及时送达。").font(.caption)
             }
             Section("取件提醒") {
+                DisclosureGroup("短信到达时提醒") {
+                    Text("在「快捷指令」的自动化中选择信息，条件为内容包含「取件码」，添加动作「时序 · 提醒取快递」。动作不接收短信正文，请先允许通知。").font(.footnote)
+                }
                 Button("手动定个取件时间") {edit(CampusClock.pickupDraft(now:Date()))}
                 NavigationLink("识别取件截图或粘贴短信") {PlanCapture(context:context,edit:edit)}
                 ForEach(CampusClock.sorted(context.saved.filter{$0.pickup == true && !$0.done})) { item in
@@ -98,6 +107,7 @@ struct PlanDelivery:View {
 }
 
 struct PlanUtilities:View {
+    @EnvironmentObject private var studio:Studio
     let context:PlanContext
     let edit:(PlanEntry)->Void
     @Environment(\.openURL) private var openURL
@@ -148,6 +158,7 @@ struct PlanUtilities:View {
                 }
                 Button("确认读数和单位并保存") {
                     guard let n = Double(reading),n.isFinite,abs(n)<1000000 else {status = "请输入有效的数字。";return}
+                    guard studio.save([StudioRecord(type:"meter",title:"电费",detail:inputUnit,amount:n)]) else {status=studio.error;return}
                     balance = reading;unit = inputUnit;updated = Date().timeIntervalSince1970
                     reading = "";status = "已更新本机记录。"
                     warn("电费",low:n<=Double(limit))
@@ -155,6 +166,7 @@ struct PlanUtilities:View {
                 Stepper("电费预警线 \(limit) \(unit)",value:$limit,in:0...300,step:5)
                 if !status.isEmpty { Text(status).font(.footnote) }
             }
+            StudioMeter()
             waterSection
             Section {
                 Toggle("更新读数时通知低余额",isOn:$alerts)

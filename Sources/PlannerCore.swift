@@ -286,3 +286,131 @@ enum CampusClock {
         }
     }
 }
+
+// 只在空档中生成草稿，确认后才交给时间轴保存。
+struct StudioTask: Identifiable {
+    var id = UUID()
+    var title:String
+    var length:Int
+    var kind:PlanKind
+    var from = 420
+    var until = 1380
+    var original:PlanEntry?
+    var inferred = false
+
+    static func read(_ raw:String) -> [Self] {
+        let lines = raw.components(separatedBy:CharacterSet(charactersIn:"\n，,；;。、")).prefix(30)
+        var output:[Self] = []
+        for line in lines {
+            var title = String(line.prefix(180)).trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !title.isEmpty else {continue}
+            let period = title.contains("晚上") || title.contains("晚饭") || title.contains("今晚") || title.contains("明晚")
+            let afternoon = title.contains("下午")
+            let early = title.contains("早上") || title.contains("上午")
+            let token = PlanNotice.matches(#"(\d+(?:\.\d+)?|一|二|两|三|四|五|六|七|八|九|十|半)\s*(?:个)?(小时|分钟|分)(半)?"#,title).first
+            var length = 60
+            if let m = token {
+                let chinese:[String:Double] = ["一":1,"二":2,"两":2,"三":3,"四":4,"五":5,"六":6,"七":7,"八":8,"九":9,"十":10,"半":0.5]
+                let value = Double(m[1]) ?? chinese[m[1]] ?? 0
+                guard value.isFinite, value>0, value<=1440 else {continue}
+                length = Int((value*(m[2]=="小时" ? 60:1)).rounded()) + (m[3]=="半" ? 30:0)
+                title = title.replacingOccurrences(of:m[0],with:"")
+            }
+            for prefix in ["明天","今天","后天","上午","下午","晚上","早上","还想","我要","帮我安排","安排一下"] {
+                title = title.replacingOccurrences(of:prefix,with:"")
+            }
+            title = title.trimmingCharacters(in:.whitespacesAndNewlines)
+            if title.isEmpty || title=="帮我" {continue}
+            let kind:PlanKind
+            if ["工作","例会","通知","团委","材料","开会","组织部"].contains(where:{title.contains($0)}) {kind = .work}
+            else if ["数模","建模","竞赛","科研","项目","实验室"].contains(where:{title.contains($0)}) {kind = .lab}
+            else if ["吃饭","晚饭","约会","取件","运动","散步","对象","休息"].contains(where:{title.contains($0)}) {kind = .life}
+            else {kind = .study}
+            output.append(Self(title:title,length:max(1,length),kind:kind,from:period ? 1080 : afternoon ? 720 : 420,
+                               until:early ? 720 : afternoon ? 1080 : 1380,inferred:token == nil))
+        }
+        return output
+    }
+}
+
+enum StudioPlanner {
+    struct Result {
+        var events:[PlanEntry] = []
+        var skipped:[String] = []
+    }
+    static func arrange(_ tasks:[StudioTask],date:Date,rows:[PlanEntry],rules:PlanRules,exam:Bool,now:Date = Date()) -> Result {
+        var result = Result()
+        let key = PlanDates.key(date)
+        let ordered = tasks.enumerated().sorted { a,b in
+            func rank(_ t:StudioTask) -> Int {
+                if exam && t.kind == .work {return 3}
+                if t.from != 420 || t.until != 1380 {return 0}
+                return t.kind == .study && exam ? 1 : 2
+            }
+            return rank(a.element) == rank(b.element) ? a.offset<b.offset : rank(a.element)<rank(b.element)
+        }
+        for pair in ordered {
+            let t = pair.element
+            guard t.length>0,t.length<=960,t.from<t.until else {result.skipped.append(t.title);continue}
+            let all = rows.filter{$0.id != t.original?.id} + result.events
+            let used = all.filter{$0.kind == .work}.reduce(0){$0+$1.interval.count}
+            if t.kind == .work && rules.workLimit>0 && t.length+used>rules.workLimit {
+                result.skipped.append(t.title+"（工作时长上限）");continue
+            }
+            let buffer = (t.kind == .work || t.kind == .course) ? rules.buffer : 0
+            let gaps = rules.slots(all,on:date,now:now)
+            var placed = false
+            for gap in gaps {
+                let a = ((max(t.from,gap.lowerBound+buffer)+4)/5)*5
+                guard a+t.length<=min(gap.upperBound-buffer,t.until) else {continue}
+                var event = t.original ?? PlanEntry(day:key,title:t.title,kind:t.kind,start:a,end:a+t.length,alert:5)
+                event.day = key;event.start = a;event.end = a+t.length
+                result.events.append(event);placed = true;break
+            }
+            if !placed {result.skipped.append(t.title+"（没有足够的连续空档）")}
+        }
+        result.events.sort{$0.start<$1.start}
+        return result
+    }
+}
+
+struct StudioRecord:Codable,Identifiable,Equatable {
+    var id = UUID().uuidString
+    var type:String
+    var title:String
+    var detail = ""
+    var parent = ""
+    var date = Date()
+    var amount = 0.0
+    var done = false
+}
+
+enum StudioMetrics {
+    static func estimate(_ readings:[StudioRecord]) -> Double? {
+        let rows = readings.sorted{$0.date>$1.date}
+        guard let last = rows.first,last.amount>0 else {return nil}
+        var oldest = last
+        for r in rows.dropFirst() {
+            if r.detail != last.detail || r.amount<oldest.amount || r.amount<0 {break}
+            oldest = r
+        }
+        let hours = last.date.timeIntervalSince(oldest.date)/3600
+        let used = oldest.amount-last.amount
+        guard hours>=24,used>0 else {return nil}
+        return last.amount*hours/(24*used)
+    }
+    static func overlap(_ entries:[PlanEntry]) -> Int {
+        let work = entries.filter{$0.kind == .work}
+        let study = entries.filter{$0.kind == .study || $0.kind == .course}
+        return PlanMath.total(work)+PlanMath.total(study)-PlanMath.total(work+study)
+    }
+    static func next(_ date:Date,now:Date) -> Date {
+        var p = PlanDates.cal.dateComponents([.month,.day],from:date)
+        let y = PlanDates.cal.component(.year,from:now)
+        for i in y...y+8 {
+            p.year = i
+            if let d = PlanDates.cal.date(from:p),d>=PlanDates.cal.startOfDay(for:now),PlanDates.cal.component(.day,from:d)==p.day {return d}
+        }
+        return date
+    }
+}

@@ -149,7 +149,7 @@ struct PlannerHome: View {
     }
     private var tools:some View {
         LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:4),spacing:14) {
-            ForEach(PlanFeature.allCases.filter{$0 != .settings}) { f in
+            ForEach([PlanFeature.smart,.calendar,.study,.arrange]) { f in
                 Button { feature = f } label: {
                     VStack(spacing:6) {
                         Image(systemName:f.symbol).font(.title3).frame(width:36,height:32)
@@ -172,7 +172,88 @@ struct PlannerHome: View {
         }
         return day < now ? 1380 : 420
     }
-    var body: some View {
+    @StateObject private var studio = Studio()
+    @ObservedObject private var inbox = StudioInbox.shared
+    @State private var section = 0
+    @State private var campus:CampusPage?
+    private enum CampusPage:String, Identifiable {
+        case profile="学校账号与设置",home="校园信息",schedule="教务周课表",discover="学习工具"
+        var id:String {rawValue}
+    }
+    private func offerNotice() {
+        if !inbox.text.isEmpty && editor == nil && feature == nil && campus == nil && !choosing {feature = .notice}
+    }
+    private var workbench:some View {
+        NavigationStack {
+            List {
+                Section("学生工作") {StudioMenu(group:[.board,.work,.pending,.notice],open:{feature = $0})}
+                Section("学业") {StudioMenu(group:[.homework,.exams,.finals,.smart],open:{feature = $0})}
+                Section("时间管理") {StudioMenu(group:[.arrange,.analysis,.study,.seat],open:{feature = $0})}
+                if !studio.error.isEmpty {Text(studio.error).foregroundStyle(.red)}
+            }.navigationTitle("工作台")
+        }
+    }
+    private var account:some View {
+        NavigationStack {
+            List {
+                Section("时序 3.0") {StudioMenu(group:[.settings,.calendar,.analysis,.pair],open:{feature = $0})}
+                Section("生活服务") {StudioMenu(group:[.life,.utilities,.parcels,.seat,.study],open:{feature = $0})}
+                Section("校园账号") {
+                    if let login = onLogin {Button("连接教务课表",action:login)}
+                    else {
+                        ForEach([CampusPage.profile,.schedule,.home,.discover]) {p in Button(p.rawValue){campus=p}}
+                    }
+                }
+                if !status.isEmpty { Text(status).font(.footnote) }
+                if !studio.error.isEmpty {Text(studio.error).foregroundStyle(.red)}
+                Text("本机记录在切换校园账号后仍然可见，请勿在共用设备上存入敏感信息。").font(.footnote)
+            }.navigationTitle("我的")
+        }
+    }
+    var body:some View {
+        TabView(selection:$section) {
+            StudioHome(context:context,open:{day=Date();feature=$0},edit:{editor=$0},showSchedule:{day=Date();section=1})
+                .tabItem{Label("今日",systemImage:"sun.max.fill")}.tag(0)
+            timeline.tabItem{Label("日程",systemImage:"calendar")}.tag(1)
+            NavigationStack { PlanAsk(context:context,edit:{editor=$0}) }
+                .tabItem{Label("AI 助理",systemImage:"sparkles")}.tag(2)
+            workbench.tabItem{Label("工作台",systemImage:"square.grid.2x2.fill")}.tag(3)
+            account.tabItem{Label("我的",systemImage:"person.crop.circle.fill")}.tag(4)
+        }
+        .sheet(item:$campus,onDismiss:{load();offerNotice()}) { page in
+            Group {
+                switch page {
+                case .profile: ProfileView()
+                case .home: HomeView()
+                case .schedule: ScheduleView()
+                case .discover: DiscoverView()
+                }
+            }.presentationDragIndicator(.visible)
+        }
+        .sheet(item:$editor,onDismiss:{offerNotice()}) { e in PlanEditor(entry:e,context:context) }
+        .sheet(item:$feature,onDismiss:{load();offerNotice()}) { f in PlanHub(route:f,context:context,sync:sync) }
+        .onChange(of:inbox.text,initial:true){_,_ in offerNotice()}
+        .onChange(of:choosing){_,_ in offerNotice()}
+        .environmentObject(studio)
+        .tint(accent)
+            .alert("本机存储",isPresented:Binding(get:{!problem.isEmpty && editor == nil},set:{if !$0 {problem=""}})) {
+                Button("知道了") { problem = "" }
+            } message: { Text(problem) }
+            .onAppear { load() }
+            .task(id:phase) {
+                if phase == .active {await CampusAlerts.checkShipments();await StudioSync.homework()}
+            }
+            .onChange(of:phase) { _,next in if next == .active {load()} }
+            .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged)
+                .debounce(for:.milliseconds(500),scheduler:RunLoop.main)) { _ in
+                    if sync.active {load()}
+                }
+            .task(id:saved) {
+                let result = await PlanSignals.notify(saved)
+                if !Task.isCancelled {status = result}
+            }
+    }
+    private var timeline: some View {
         NavigationStack {
             TimelineView(.everyMinute) { tick in
                 let rows = entries(day)
@@ -223,12 +304,6 @@ struct PlannerHome: View {
                     }.padding(18)
                 }
                 .background(Color(uiColor:.systemGroupedBackground))
-                .sheet(item:$editor) { e in
-                    PlanEditor(entry:e,context:context)
-                }
-            }
-            .sheet(item:$feature,onDismiss:{load()}) { f in
-                PlanHub(route:f,context:context,sync:sync)
             }
             .navigationTitle("时间轴").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -246,22 +321,6 @@ struct PlannerHome: View {
                 DatePicker("选择日期",selection:$day,displayedComponents:.date)
                     .datePickerStyle(.graphical).padding().presentationDetents([.medium,.large])
                     .onChange(of:day) { _,_ in choosing = false }
-            }
-            .alert("本机存储",isPresented:Binding(get:{!problem.isEmpty && editor == nil},set:{if !$0 {problem=""}})) {
-                Button("知道了") { problem = "" }
-            } message: { Text(problem) }
-            .onAppear { load() }
-            .task(id:phase) {
-                if phase == .active {await CampusAlerts.checkShipments()}
-            }
-            .onChange(of:phase) { _,next in if next == .active {load()} }
-            .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged)
-                .debounce(for:.milliseconds(500),scheduler:RunLoop.main)) { _ in
-                    if sync.active {load()}
-                }
-            .task(id:saved) {
-                let result = await PlanSignals.notify(saved)
-                if !Task.isCancelled {status = result}
             }
         }.tint(accent)
     }
