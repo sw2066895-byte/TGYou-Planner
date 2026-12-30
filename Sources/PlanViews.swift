@@ -140,7 +140,7 @@ struct PlanPreferences: View {
                 Toggle("保留 12:00、18:00 各半小时用餐",isOn:$meals)
                 Stepper("课程、工作前后各留 \(buffer) 分钟",value:$buffer,in:0...45,step:5)
                 Stepper(limit == 0 ? "学生工作不限时" : "每日工作上限 \(PlanMath.duration(limit))",value:$limit,in:0...480,step:30)
-                Text("保护时段影响推荐和自动规划。首页剩余空档依照实际安排计算。").font(.caption)
+                Text("今日可用时间和排程建议会预留休息与缓冲。日程页空档按实际安排计算。").font(.caption)
             }
             Section("桌面、锁屏与灵动岛") {
                 if PlanSignals.hasExtension {

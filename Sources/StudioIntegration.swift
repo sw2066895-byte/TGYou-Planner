@@ -1,6 +1,5 @@
 import SwiftUI
 import AppIntents
-import UniformTypeIdentifiers
 import CryptoKit
 import UserNotifications
 
@@ -21,7 +20,7 @@ struct StudioTextIntent:AppIntent {
 struct StudioImageIntent:AppIntent {
     static var title:LocalizedStringResource = "时序 · 识别截图"
     static var openAppWhenRun:Bool = true
-    @Parameter(title:"截图", supportedContentTypes:[.image]) var image:IntentFile
+    @Parameter(title:"截图") var image:IntentFile
     @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
         let raw = try await PlanOCR.read(image.data)
         guard !raw.isEmpty else {return .result(dialog:"未识别到文字，请换一张截图。")}

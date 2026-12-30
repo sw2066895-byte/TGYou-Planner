@@ -58,64 +58,88 @@ struct StudioHome:View {
     @AppStorage("plan.power.latest") var power = ""
     @AppStorage("plan.power.unit") var unit = "度"
     @AppStorage("studio.todo.status") var tasks = ""
-    @AppStorage("studio.bg.status") var background = ""
+    @AppStorage("studio.bg.status") var bgStatus = ""
     @EnvironmentObject var studio:Studio
     var body:some View {
         NavigationStack {
             TimelineView(.everyMinute) { tick in
-                let now = tick.date
-                let rows = context.entries(now)
-                let remaining = rows.filter{!$0.done && $0.end>PlanDates.minute(now)}
-                ScrollView {
-                    VStack(alignment:.leading,spacing:17) {
-                        hero(now,remaining:remaining)
-                        quick
-                        if finals {Button {open(.finals)} label:{Label("期末模式已开启 · 查看复习进度",systemImage:"graduationcap.fill")}}
-                        deadlines(now)
-                        HStack {
-                            Text("接下来的安排").font(.headline)
-                            Spacer()
-                            Button("完整日程",action:showSchedule).font(.subheadline)
-                        }
-                        if remaining.isEmpty {Text("今天的剩余时段还没有安排。").foregroundStyle(.secondary)}
-                        ForEach(Array(remaining.prefix(5))) { e in
-                            Button {if !e.imported {edit(e)} else {showSchedule()}} label:{
-                                HStack {
-                                    Text(PlanMath.clock(e.start)).font(.callout.monospacedDigit().bold())
-                                    Capsule().fill(e.kind.color).frame(width:4,height:36)
-                                    VStack(alignment:.leading,spacing:4) {
-                                        Text(e.title).font(.headline).lineLimit(2)
-                                        Text(e.detail.isEmpty ? e.badge : e.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                    }
-                                    Spacer()
-                                    if rows.contains(where:{e.conflicts($0)}) {Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)}
-                                }.padding(14).background(.regularMaterial,in:RoundedRectangle(cornerRadius:17))
-                            }.buttonStyle(.plain)
-                        }
-                        Section {
-                            if !tasks.isEmpty {Button(tasks){open(.homework)}}
-                            if !delivery.isEmpty {Button(delivery){open(.parcels)}}
-                            if !background.isEmpty {Button(background){open(.parcels)}}
-                            Button {open(.utilities)} label:{
-                                let water = UJingStore().account()
-                                Label("电费 "+(power.isEmpty ? "未记录" : power+unit)+"  ·  U净 "+(water.loggedIn ? water.balanceText:"未登录"),systemImage:"bolt")
-                            }
-                            Text("余额为最近记录，点开更新").foregroundStyle(.secondary)
-                        }.font(.footnote)
-                    }.padding(18)
-                }.background(Color(uiColor:.systemGroupedBackground))
+                dashboard(tick.date)
             }.navigationTitle("今天").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement:.topBarLeading){Button {open(.settings)} label:{Image(systemName:"gearshape")}.accessibilityLabel("偏好设置")}
-                    ToolbarItem(placement:.topBarTrailing){
-                        Button {
-                            let now = Date()
-                            let start = context.rules.slots(context.entries(now),on:now).first(where:{$0.count>=30})?.lowerBound ?? min(1439,PlanDates.minute(now))
-                            edit(PlanEntry(day:PlanDates.key(now),title:"",kind:.work,start:start,end:min(start+30,1440)))
-                        } label:{Image(systemName:"plus")}.accessibilityLabel("添加安排")
+                    ToolbarItem(placement:.topBarLeading) {
+                        Button {open(.settings)} label:{Image(systemName:"gearshape")}.accessibilityLabel("偏好设置")
+                    }
+                    ToolbarItem(placement:.topBarTrailing) {
+                        Button(action:add) {Image(systemName:"plus")}.accessibilityLabel("添加安排")
                     }
                 }
         }
+    }
+    private func add() {
+        let now = Date()
+        let free = context.rules.slots(context.entries(now),on:now)
+        let start = free.first(where:{$0.count>=30})?.lowerBound ?? min(1439,PlanDates.minute(now))
+        edit(PlanEntry(day:PlanDates.key(now),title:"",kind:.work,start:start,end:min(start+30,1440)))
+    }
+    private func dashboard(_ now:Date) -> some View {
+        let rows = context.entries(now)
+        let minute = PlanDates.minute(now)
+        let remaining:[PlanEntry] = rows.filter{!$0.done && $0.end>minute}
+        return ScrollView {
+            VStack(alignment:.leading,spacing:17) {
+                hero(now,remaining:remaining)
+                quick
+                if finals {
+                    Button {open(.finals)} label:{Label("期末模式已开启 · 查看复习进度",systemImage:"graduationcap.fill")}
+                }
+                deadlines(now)
+                upcoming(remaining,all:rows)
+                servicePanel
+                if !studio.error.isEmpty {Text(studio.error).foregroundStyle(.red)}
+            }.padding(18)
+        }.background(Color(uiColor:.systemGroupedBackground))
+    }
+    @ViewBuilder private func upcoming(_ remaining:[PlanEntry],all:[PlanEntry]) -> some View {
+        HStack {
+            Text("接下来的安排").font(.headline)
+            Spacer()
+            Button("完整日程",action:showSchedule).font(.subheadline)
+        }
+        if remaining.isEmpty {Text("今天的剩余时段还没有安排。").foregroundStyle(.secondary)}
+        ForEach(Array(remaining.prefix(5))) { e in
+            eventCard(e,conflict:all.contains(where:{e.conflicts($0)}))
+        }
+    }
+    private func eventCard(_ e:PlanEntry,conflict:Bool)->some View {
+        Button {
+            if e.imported {showSchedule()} else {edit(e)}
+        } label:{
+            HStack {
+                Text(PlanMath.clock(e.start)).font(.callout.monospacedDigit().bold())
+                Capsule().fill(e.kind.color).frame(width:4,height:36)
+                VStack(alignment:.leading,spacing:4) {
+                    Text(e.title).font(.headline).lineLimit(2)
+                    Text(e.detail.isEmpty ? e.badge : e.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                if conflict {Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)}
+            }.padding(14).background(.regularMaterial,in:RoundedRectangle(cornerRadius:17))
+        }.buttonStyle(.plain)
+    }
+    private var balanceLine:String {
+        let water = UJingStore().account()
+        let powerText:String = power.isEmpty ? "未记录" : power+unit
+        let waterText:String = water.loggedIn ? water.balanceText : "未登录"
+        return "电费 "+powerText+"  ·  U净 "+waterText
+    }
+    private var servicePanel:some View {
+        VStack(alignment:.leading,spacing:10) {
+            if !tasks.isEmpty {Button(tasks){open(.homework)}}
+            if !delivery.isEmpty {Button(delivery){open(.parcels)}}
+            if !bgStatus.isEmpty {Button(bgStatus){open(.parcels)}}
+            Button {open(.utilities)} label:{Label(balanceLine,systemImage:"bolt")}
+            Text("余额为最近记录，点开更新").foregroundStyle(.secondary)
+        }.font(.footnote)
     }
     private func hero(_ now:Date,remaining:[PlanEntry]) -> some View {
         let free = context.rules.slots(context.entries(now),on:now)
